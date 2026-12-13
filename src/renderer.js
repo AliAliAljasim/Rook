@@ -21,9 +21,9 @@ const pill = (cls, label, onClick, ic) => h('button', { type: 'button', cls, onC
 // ---------- state ----------
 const S = {
   cfg: null, recent: [], all: [], names: new Set(), noteCount: 0, chats: [], cur: null,
-  view: 'home', prevView: 'home', streaming: false, mini: false,
-  note: null, noteCtx: true, noteSel: '', pane: 'map', treeOpen: new Set(), treeFilter: '',
-  graph: null, graphStale: true, map: null, mapSel: null, mapFilter: '',
+  view: 'home', prevView: 'home', streaming: false, live: null, mini: false,
+  note: null, noteCtx: true, noteSel: '', pane: 'map', treeOpen: new Set(), lensScroll: 0,
+  graph: null, graphStale: true, map: null, mapKind: '', mapData: null, mapOff: [], mapLit: [], lensOpen: new Set(), webKeep: null, mapSel: null, mapFilter: '',
   chatFilter: '', chatTab: 'all', renaming: null, version: '', update: { state: 'idle' }, plist: false
 };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -96,7 +96,7 @@ async function openNote(nameOrFile) {
     if (S.pane !== 'note') S.pane = 'map';
     go('notes');
     $('reader').scrollTop = 0;
-    ensureGraph().then(() => { if (S.view === 'notes' && S.pane !== 'health') paintReader(); if (S.map && S.map.selected() !== file) S.map.select(file, true); });
+    ensureGraph().then(() => { if (S.view === 'notes') paintReader(); if (S.map && S.map.selected() !== file) S.map.select(file, true); });
   } catch (e) { toast('That note could not be opened.', { error: true }); }
 }
 async function ensureGraph() {
@@ -158,13 +158,17 @@ function chipFor(t) {
   if (t.name === 'Write') return { verb: t.existed ? 'Edited' : 'Created', path: rel, diff: t.existed ? `${countLines(input.content)} lines` : 'new', ...keep };
   return { verb: 'Edited', path: rel, diff: `+${countLines(input.new_string)} −${countLines(input.old_string)}`, ...keep };
 }
-const lastBot = () => S.cur?.msgs.slice().reverse().find((m) => m.role === 'bot');
+const lastBot = (c = S.cur) => c?.msgs.slice().reverse().find((m) => m.role === 'bot');
+// The chat Rook is answering. It is kept apart from S.cur so a reply carries on, and lands in its own chat,
+// while the user reads another chat or goes back to the home page.
+const liveBot = () => lastBot(S.live);
+const busyHere = () => S.streaming && S.live === S.cur;
 const lastBlock = (m) => m.blocks[m.blocks.length - 1];
 
 function onEvent(ev) {
-  const bot = lastBot();
-  if (ev.session_id && S.cur) S.cur.sessionId = ev.session_id;
-  if (!bot) return;
+  const chat = S.live, bot = liveBot();
+  if (ev.session_id && chat) chat.sessionId = ev.session_id;
+  if (!bot) { if (ev.type === 'done') { S.streaming = false; S.live = null; paintAsk(); } return; }
   if (ev.type === 'stream_event' && ev.event?.delta?.type === 'text_delta' && !bot.stopped) {
     let b = lastBlock(bot);
     if (!b || b.t !== 'text') { b = { t: 'text', text: '' }; bot.blocks.push(b); }
@@ -206,9 +210,15 @@ function onEvent(ev) {
     bot.done = true;
     for (const b of bot.blocks) if (b.t === 'tool' && b.status === 'running') b.status = bot.stopped ? 'failed' : 'done';
     if (ev.code && !bot.stopped) bot.error = ev.stderr || `claude exited with code ${ev.code}`;
-    S.cur.when = Date.now();
+    chat.when = Date.now();
+    S.live = null;
     persist(); loadNotes(); paintAsk();
+    // A reply that finished while the user was elsewhere says so, with a way back to it.
+    if (S.cur !== chat && S.chats.includes(chat) && !bot.stopped) toast(bot.error ? `Rook could not finish “${chat.title}”.` : `Rook finished “${chat.title}”.`, { error: !!bot.error, action: 'Open', onAction: () => openChat(chat) });
+    if (S.view === 'home' && !(S.cur && S.cur.msgs.length) && !$('view-home').contains(document.activeElement)) paintHome();
     if (!ev.code && !bot.stopped) runMoves(bot); // notes the reply asked to move
+    const lit = !ev.code && !bot.stopped && window.RookMoves.splitMoves(bot.blocks.filter((b) => b.t === 'text').map((b) => b.text).join('\n')).highlight;
+    if (lit) toast('Rook picked notes to highlight.', { action: 'Show on map', onAction: () => showHighlight(lit) });
     installWhenIdle(); // an update that finished downloading mid-reply waited for this
   }
   scheduleChat();
@@ -219,7 +229,8 @@ VA.onEvent(onEvent);
 // opts: { lead } extra context for the agent that is not shown in the chat; { clip, clipUrl } mark a web clipping.
 function send(text, opts = {}) {
   text = String(text || '').trim();
-  if (S.streaming || (!text && !ATTACH.length)) return;
+  if (!text && !ATTACH.length) return;
+  if (S.streaming) return toast(`Rook is still replying in “${S.live?.title || 'another chat'}”. Wait for it to finish, or open that chat to stop it.`);
   const files = takeAttachments();
   if (!text) text = files.length === 1 ? 'Here is a file.' : 'Here are some files.';
   S.plist = false; closePop();
@@ -232,7 +243,7 @@ function send(text, opts = {}) {
   S.noteSel = '';
   S.cur.msgs.push({ role: 'user', text, time: clock(), about: about ? about.title + (sel ? ' · highlighted text' : '') : null, files: files.length ? files.map((f) => f.name) : undefined,
     clip: opts.clip || undefined, clipUrl: opts.clipUrl || undefined }, { role: 'bot', time: clock(), blocks: [], done: false });
-  S.streaming = true;
+  S.streaming = true; S.live = S.cur;
   $('ask').value = ''; $('compact-input').value = ''; autogrow();
   const lead = [about ? `[The note "${about.file}" in the vault is open in the viewer; this message is about it.]` : '',
     sel ? `[The user highlighted the passage below in that note; the message is about this passage in particular.]\n<<<PASSAGE\n${sel}\nPASSAGE>>>` : '',
@@ -243,7 +254,7 @@ function send(text, opts = {}) {
 }
 function stop() {
   if (!S.streaming) return;
-  const bot = lastBot();
+  const bot = liveBot();
   if (bot) bot.stopped = true;
   VA.cancel(); scheduleChat();
 }
@@ -255,12 +266,10 @@ function retry() {
   send(user.text);
 }
 function newChat() {
-  if (S.streaming) stop();
   S.plist = false;
   S.cur = null; go('home'); focusAsk();
 }
 function openChat(c) {
-  if (S.streaming && S.cur !== c) stop();
   S.plist = false;
   S.cur = c;
   go('home');
@@ -303,7 +312,7 @@ function paintHome() {
 
 // ---------- CHAT ----------
 let chatQueued = false;
-function scheduleChat() { if (chatQueued) return; chatQueued = true; requestAnimationFrame(() => { chatQueued = false; if (S.view === 'home') paintChat(); paintAsk(); }); }
+function scheduleChat() { if (chatQueued) return; chatQueued = true; requestAnimationFrame(() => { chatQueued = false; if (S.view === 'home' && S.cur && S.cur.msgs.length) paintChat(); paintAsk(); }); } // no chat open: the reply goes on unseen
 function toolEl(b) {
   const run = b.status === 'running';
   const d = h('details', { cls: 'tool' + (run ? ' running' : '') + (b.status === 'failed' ? ' failed' : '') });
@@ -365,6 +374,8 @@ function botEl(m, isLast) {
   const lastTextBlock = m.blocks.slice().reverse().find((b) => b.t === 'text');
   const choices = isLast && m.done && !m.error && !S.streaming && lastTextBlock ? splitChoices(lastTextBlock.text).choices : [];
   if (choices.length) art.append(h('div', { cls: 'choices', role: 'group', 'aria-label': 'Answers' }, choices.map((c) => h('button', { type: 'button', cls: 'choice', onClick: () => send(c) }, c))));
+  const lit = m.done && lastTextBlock ? window.RookMoves.splitMoves(m.blocks.filter((b) => b.t === 'text').map((b) => b.text).join('\n')).highlight : null;
+  if (lit) art.append(h('div', { cls: 'chips' }, h('button', { type: 'button', cls: 'chip chip-map', onClick: () => showHighlight(lit) }, icon('graph', 'sm'), 'Highlight on the map')));
   if (m.done && !m.error) {
     const text = m.blocks.filter((b) => b.t === 'text').map((b) => splitChoices(b.text).text).join('\n\n');
     if (text) art.append(h('div', { cls: 'msg-acts' },
@@ -413,37 +424,25 @@ function buildTree() {
   return root;
 }
 function paintTree() {
-  if (!$('tree-tools').firstChild) {
-    const inp = h('input', { type: 'search', placeholder: 'Filter notes', 'aria-label': 'Filter notes', autocomplete: 'off', spellcheck: 'false' });
-    inp.addEventListener('input', () => { S.treeFilter = inp.value; paintTree(); });
-    $('tree-tools').append(h('label', { cls: 'filter' }, icon('search', 'sm'), inp), h('div', { id: 'pane-seg' }));
-  }
-  $('pane-seg').replaceChildren(seg([['map', 'Map'], ['note', 'Read'], ['health', 'Health']], S.pane, (v) => { S.pane = v; paintTree(); paintPane(); }, 'Show'));
   const showHidden = mapShow().hidden;
   const noteItem = (n, depth) => h('div', { cls: 'tree-row' + (isHidden(n.file) ? ' is-hidden' : ''), onContextmenu: (e) => noteMenu(e, n.file, n.title) },
     h('button', { type: 'button', cls: 'tree-item' + (S.note?.file === n.file ? ' on' : ''), style: `padding-left:${8 + depth * 16}px`, title: n.file, onClick: () => openNote(n.file) },
       icon('file', 'sm'), h('span', { text: n.title }), changedSet().has(n.file) ? h('i', { cls: 'tree-dot', title: 'Changed by Rook' }) : null));
   const out = [];
-  const q = S.treeFilter.trim().toLowerCase();
-  if (q) {
-    const hits = S.all.filter((n) => n.file.toLowerCase().includes(q) && (showHidden || !isHidden(n.file))).slice(0, 200);
-    hits.forEach((n) => out.push(noteItem(n, 0)));
-    if (!hits.length) out.push(h('p', { cls: 'empty', text: 'No notes match.' }));
-  } else {
-    const walk = (node, depth) => {
-      [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).forEach(([name, f]) => {
-        const open = S.treeOpen.has(f.path);
-        out.push(h('div', { cls: 'tree-row' + (isHidden(f.path) ? ' is-hidden' : ''), onContextmenu: (e) => folderMenu(e, f.path, name) },
-          h('button', { type: 'button', cls: 'tree-item tree-folder' + (open ? ' open' : ''), style: `padding-left:${8 + depth * 16}px`, 'aria-expanded': String(open),
-            onClick: () => { open ? S.treeOpen.delete(f.path) : S.treeOpen.add(f.path); paintTree(); } },
-            icon('chevron', 'sm chev'), h('span', { text: name }), h('small', { text: String(f.count) }))));
-        if (open) walk(f, depth + 1);
-      });
-      node.notes.forEach((n) => out.push(noteItem(n, depth)));
-    };
-    walk(buildTree(), 0);
-    if (!S.all.length) out.push(h('p', { cls: 'empty', text: 'No notes in this vault yet.' }));
-  }
+  const walk = (node, depth) => {
+    [...node.folders.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })).forEach(([name, f]) => {
+      const open = S.treeOpen.has(f.path);
+      out.push(h('div', { cls: 'tree-row' + (isHidden(f.path) ? ' is-hidden' : ''), onContextmenu: (e) => folderMenu(e, f.path, name) },
+        h('button', { type: 'button', cls: 'tree-item tree-folder' + (open ? ' open' : ''), style: `padding-left:${8 + depth * 16}px`, 'aria-expanded': String(open),
+          onClick: () => { open ? S.treeOpen.delete(f.path) : S.treeOpen.add(f.path); paintTree(); } },
+          icon('chevron', 'sm chev'), h('span', { text: name }), h('small', { text: String(f.count) }))));
+      if (open) walk(f, depth + 1);
+    });
+    node.notes.forEach((n) => out.push(noteItem(n, depth)));
+  };
+  walk(buildTree(), 0);
+  if (!S.all.length) out.push(h('p', { cls: 'empty', text: 'No notes in this vault yet.' }));
+  paintPanels();
   const top = $('tree-list').scrollTop;
   $('tree-list').replaceChildren(...out);
   $('tree-list').scrollTop = top;
@@ -492,16 +491,15 @@ function paintPane() {
   $('reader').classList.toggle('hidden', !(S.pane === 'note' || side));
   $('reader').classList.toggle('side', side);
   $('map-pane').classList.toggle('hidden', S.pane !== 'map');
-  $('health-pane').classList.toggle('hidden', S.pane !== 'health');
   if (S.pane === 'note' || side) paintReader();
-  if (S.pane === 'map') paintMap(); else if (S.pane === 'health') paintHealth();
+  if (S.pane === 'map') paintMap();
   paintAsk();
 }
 const noteShowing = () => S.view === 'notes' && S.note && (S.pane === 'note' || S.pane === 'map');
 
 // ---------- hidden notes ----------
 // The user can hide notes and folders from the notes list and the map. Rook (the agent) still sees them; this is tidying, not privacy.
-const mapShow = () => ({ hidden: false, files: false, missing: false, changes: true, ...((S.cfg && S.cfg.mapShow) || {}) });
+const mapShow = () => ({ hidden: false, files: false, missing: false, changes: true, tags: true, folders: true, ...((S.cfg && S.cfg.mapShow) || {}) });
 const isHidden = (file) => ((S.cfg && S.cfg.hidden) || []).some((x) => (x.endsWith('/') ? file.startsWith(x) : x === file));
 function setHidden(path, on, quiet) {
   const list = (S.cfg.hidden || []).filter((x) => x !== path);
@@ -629,6 +627,8 @@ function mapData() {
     const kind = n.kind || 'note';
     if (kind === 'file') return show.files;
     if (kind === 'missing') return show.missing;
+    if (kind === 'tag') return show.tags;
+    if (kind === 'folder') return show.folders && (show.hidden || !isHidden(n.id.slice(7))); // id is "folder:<path>/"
     return show.hidden || !isHidden(n.id);
   });
   const at = new Map(); const nodes = [];
@@ -636,48 +636,68 @@ function mapData() {
   const edges = g.edges.filter(([a, b]) => at.has(a) && at.has(b)).map(([a, b]) => [at.get(a), at.get(b)]);
   return { nodes, edges };
 }
-function showMenu(host) {
+// What the map draws besides your visible notes: the Lens's "Show" list.
+function showOptions() {
   const show = mapShow(), hiddenList = S.cfg.hidden || [];
-  const counts = { files: 0, missing: 0 };
+  const counts = { files: 0, missing: 0, tag: 0, folder: 0 };
   for (const n of S.graph.nodes) if (n.kind in counts) counts[n.kind]++;
   const box = (key, label, sub) => {
-    const inp = h('input', { type: 'checkbox' }); inp.checked = !!show[key];
+    const inp = h('input', { type: 'checkbox', 'data-show': key }); inp.checked = !!show[key];
     inp.addEventListener('change', () => setMapShow({ [key]: inp.checked }));
     return h('label', { cls: 'map-opt' }, inp, h('span', null, h('b', { text: label }), h('small', { text: sub })));
   };
   const ch = rookChanges().size;
-  host.replaceChildren(h('div', { cls: 'map-menu', role: 'dialog', 'aria-label': 'What the map shows' },
-    box('changes', 'Rook’s changes', `${ch} note${ch === 1 ? '' : 's'} from ${changesFrom()}, ringed`),
+  return [box('changes', 'Rook’s changes', `${ch} note${ch === 1 ? '' : 's'} from ${changesFrom()}, ringed`),
     box('hidden', 'Hidden notes', hiddenList.length ? `${hiddenList.length} hidden, drawn faintly` : 'None hidden yet'),
+    box('tags', 'Tags', `${counts.tag} tag${counts.tag === 1 ? '' : 's'}, each joined to the notes that use it`),
+    box('folders', 'Folders', `${counts.folder} folder${counts.folder === 1 ? '' : 's'}, each joined to the notes inside it`),
     box('files', 'Attachments', `${counts.files} linked image${counts.files === 1 ? '' : 's'} and files, as squares`),
     box('missing', 'Missing notes', `${counts.missing} link${counts.missing === 1 ? '' : 's'} to notes that don’t exist yet, as rings`),
-    hiddenList.length ? h('div', { cls: 'map-hidden' }, h('span', { cls: 'eyebrow', text: 'Hidden' }),
-      hiddenList.map((x) => h('div', { cls: 'map-hidden-row' }, h('span', { cls: 'mono', text: x }), pill('pill-ghost', 'Show', () => setHidden(x, false))))) : null));
+    // what was hidden is named only once the user asks to see hidden notes; listing it always would undo the hiding
+    show.hidden && hiddenList.length ? h('div', { cls: 'map-hidden' }, h('span', { cls: 'eyebrow', text: 'Hidden' }),
+      hiddenList.map((x) => h('div', { cls: 'map-hidden-row' }, h('span', { cls: 'mono', text: x }), pill('pill-ghost', 'Show', () => setHidden(x, false))))) : null];
 }
-async function paintMap() {
+// The map's form and the Lens's switches are saved; which folders are taken off or highlighted is not (it lasts the session).
+const FLAT_FORMS = [['web', 'Web'], ['wheel', 'Wheel'], ['calendar', 'Calendar'], ['clusters', 'Clusters']];
+const SPACE_FORMS = [['planet', 'Planet'], ['shells', 'Shells'], ['mind', 'Mind']];
+const is3D = (f) => f === 'planet' || f === 'shells' || f === 'mind';
+const mapPrefs = () => ({ form: 'web', spin: true, hubNames: false, links: true, lens: false, ...((S.cfg && S.cfg.map) || {}) });
+function setMapPrefs(patch) { S.cfg = { ...S.cfg, map: { ...mapPrefs(), ...patch } }; VA.setConfig(S.cfg); }
+// The Lens covers the map's left side; a 3D form centres itself in what is left when there is room.
+// With a note open beside the map the pane is narrow and the Lens is put away (style.css), so nothing is covered.
+const lensInset = () => (mapPrefs().lens && !panels().lensMin && !$('view-notes').classList.contains('with-side') && $('map-pane').clientWidth > 620 ? (panels().lensW || 300) + 24 : 0);
+
+async function paintMap(rebuild) {
   const host = $('map-pane');
-  if (S.map && !S.graphStale) { S.map.setChanged(changedSet()); S.map.wake(); return; }
+  if (S.map && !S.graphStale && !rebuild) { S.map.setChanged(changedSet()); S.map.wake(); return; }
   await ensureGraph();
   if (S.view !== 'notes' || S.pane !== 'map') return;
-  const data = mapData();
+  const data = mapData(), prefs = mapPrefs(), kind = is3D(prefs.form) ? 'space' : prefs.form === 'web' ? 'web' : 'flat';
   // Rebuilding (new notes, a theme change, a Show option) keeps the dots where they were and the view where it was.
-  const keep = S.map ? { positions: S.map.positions(), view: S.map.view() } : {};
+  // Leaving the flat map keeps its place for coming back to it.
+  if (S.map && S.mapKind === 'web') S.webKeep = { positions: S.map.positions(), view: S.map.view() };
+  // The other forms keep their view through a rebuild; a flat form ignores a view that belongs to another one.
+  const keep = kind === 'web' ? S.webKeep || {} : S.map && S.mapKind === kind ? { view: S.map.view() } : {};
   if (S.map) { S.map.destroy(); S.map = null; }
   if (!data.nodes.length) { host.replaceChildren(h('div', { cls: 'map-empty' }, h('h2', { text: 'Nothing to map yet' }), h('p', { text: 'Notes appear here as dots; [[links]] between them appear as lines.' }))); return; }
-  const canvas = h('canvas', { 'aria-label': 'Map of linked notes', role: 'img' });
+  const about = { web: 'Map of linked notes', wheel: 'Your notes on a wheel of the year', calendar: 'Your notes on a calendar', clusters: 'Your folders as clusters of notes' };
+  const canvas = h('canvas', { 'aria-label': about[prefs.form] || `Your vault as a ${prefs.form}, in 3D`, role: 'img' });
   const filter = h('input', { type: 'search', placeholder: 'Highlight notes', 'aria-label': 'Highlight notes on the map', autocomplete: 'off', spellcheck: 'false', value: S.mapFilter });
-  const menu = h('div', { cls: 'map-menu-slot' });
+  const lens = h('div', { cls: 'map-lens-slot' });
   const changes = changedSet();
   const notes = data.nodes.filter((d) => (d.kind || 'note') === 'note').length;
-  const showBtn = pill('pill-ghost map-show', 'Show', () => { if (menu.firstChild) menu.replaceChildren(); else showMenu(menu); }, 'eye');
+  // The eye at the end of the search box opens the Lens: forms, folders and what the map shows.
+  const lensBtn = tool('eye', 'Show the map’s options', () => toggleLens(), { attrs: { 'aria-pressed': String(!!prefs.lens) } });
+  lensBtn.classList.add('map-lens-btn');
   const card = h('div');
   host.replaceChildren(...[canvas,
-    h('div', { cls: 'map-top' }, h('label', { cls: 'filter' }, icon('search', 'sm'), filter), showBtn,
-      h('span', { cls: 'map-count', text: `${num(notes)} notes · ${num(data.edges.length)} links` })),
+    h('div', { cls: 'map-top' }, h('div', { cls: 'filter' }, icon('search', 'sm'), filter, lensBtn),
+      h('span', { cls: 'map-count', text: `${num(notes)} notes · ${num(data.edges.length)} connections` })),
+    lens,
     changes.size ? h('button', { type: 'button', cls: 'map-legend', title: `Notes Rook changed in ${changesFrom()}`, onClick: () => cycleChange() },
       h('i', { cls: 'ring' }), `${changes.size} changed by Rook in ${changesFrom()}`) : null,
-    menu,
-    h('div', { cls: 'map-zoom' }, tool('plus', 'Zoom in', () => S.map.zoom(1.3)), tool('minus', 'Zoom out', () => S.map.zoom(1 / 1.3)), tool('fit', 'Fit the whole map', () => S.map.fit())),
+    h('div', { cls: 'map-zoom' }, tool('plus', 'Zoom in', () => S.map.zoom(1.3)), tool('minus', 'Zoom out', () => S.map.zoom(1 / 1.3)),
+      tool('fit', kind === 'space' ? 'Reset the view' : 'Fit the whole map', () => S.map.fit())),
     card].filter(Boolean)); // replaceChildren would write a skipped (null) part as the text "null"
   // Notes open beside the map; attachments and missing notes get a small card instead.
   const onSelect = (sel) => {
@@ -685,15 +705,163 @@ async function paintMap() {
     card.replaceChildren();
     if (!sel) return;
     if (sel.kind === 'note') { if (S.note?.file !== sel.id) openNote(sel.id); return; }
-    card.append(h('div', { cls: 'map-card' }, h('span', { cls: 'eyebrow mono', text: sel.kind === 'file' ? 'Attachment · ' + (sel.folder || 'Vault') : 'Missing note' }), h('h3', { text: sel.title }),
-      h('span', { cls: 'note-meta', text: sel.kind === 'file' ? `Linked from ${sel.links} note${sel.links === 1 ? '' : 's'}` : `${sel.links} note${sel.links === 1 ? '' : 's'} link here, but there is no such note yet` }),
-      sel.kind === 'missing' ? h('div', { cls: 'note-acts' }, pill('pill-ghost', 'See it in Health', () => { S.pane = 'health'; paintTree(); paintPane(); }, 'alert')) : null));
+    const s1 = (n) => (n === 1 ? '' : 's');
+    const head = { file: 'Attachment · ' + (sel.folder || 'Vault'), missing: 'Missing note', tag: 'Tag', folder: 'Folder · ' + (sel.folder || 'Vault') }[sel.kind];
+    const meta = { file: `Linked from ${sel.links} note${s1(sel.links)}`, missing: `${sel.links} note${s1(sel.links)} link here, but there is no such note yet`,
+      tag: `Used in ${sel.links} note${s1(sel.links)}`, folder: `${sel.links} connection${s1(sel.links)}` }[sel.kind];
+    card.append(h('div', { cls: 'map-card' }, h('span', { cls: 'eyebrow mono', text: head }), h('h3', { text: sel.title }),
+      h('span', { cls: 'note-meta', text: meta })));
   };
   const onContext = (e, d) => { if (d.kind === 'note') noteMenu(e, d.id, d.title); };
-  S.map = window.RookGraph.create(canvas, data, { onSelect, onContext, onOpen: (id) => { if (!id.startsWith('missing:') && /\.md$/i.test(id)) { S.pane = 'note'; openNote(id); } }, changed: changes, ...keep });
+  const onOpen = (id) => { if (!id.startsWith('missing:') && /\.md$/i.test(id)) { S.pane = 'note'; openNote(id); } };
+  // A calendar day with several notes lists them, to pick one.
+  const onPick = (day, list) => {
+    card.replaceChildren(h('div', { cls: 'map-card map-day' }, h('span', { cls: 'eyebrow mono', text: day }),
+      list.map((x) => h('button', { type: 'button', cls: 'map-lens-row', onClick: () => { card.replaceChildren(); S.map.select(x.id); } }, h('span', { text: x.title })))));
+  };
+  const common = { onSelect, onContext, onOpen, onPick, changed: changes, form: prefs.form, spin: prefs.spin, names: prefs.hubNames, links: prefs.links, inset: lensInset, ...keep };
+  const maker = { web: window.RookGraph, flat: window.RookFlat, space: window.RookSpace }[kind];
+  S.map = maker.create(canvas, data, common);
+  S.mapKind = kind; S.mapData = data;
+  applyView();
+  paintLens();
   if (S.mapFilter) S.map.setFilter(S.mapFilter);
   filter.addEventListener('input', () => { S.mapFilter = filter.value; S.map.setFilter(filter.value); });
   if (S.note) S.map.select(S.note.file, true);
+}
+
+// ---------- the Lens: the map's form, a question the vault answers, switches, and the folders (which isolate) ----------
+// What is off the map and what is highlighted, as sets of node ids for the renderer.
+function applyView() {
+  if (!S.map || !S.map.setIsolate) return;
+  const L = window.RookLayout, nodes = S.mapData.nodes, G = L.groups(nodes);
+  const gone = L.pick(nodes, G, S.mapOff), lit = S.mapLit.length ? L.pick(nodes, G, S.mapLit) : null;
+  if (lit) for (const id of gone) lit.delete(id);
+  S.map.setIsolate(lit, gone);
+  return lit;
+}
+// A highlight Rook asked for (its <highlight> block): everything comes back on, those notes light up.
+async function showHighlight(targets) {
+  S.mapLit = targets.slice(); S.mapOff = [];
+  S.pane = 'map'; go('notes'); paintTree(); paintPane(); await paintMap();
+  if (S.map && !applyView()?.size) toast('Rook could not find those notes on the map.', { error: true });
+  paintLens();
+}
+function toggleLens(on = !mapPrefs().lens) {
+  setMapPrefs({ lens: on });
+  const btn = document.querySelector('.map-lens-btn');
+  if (btn) btn.setAttribute('aria-pressed', String(on));
+  if (S.map && S.map.setInset) S.map.setInset(lensInset);
+  paintLens();
+}
+function setMapForm(form) {
+  const was = mapPrefs().form;
+  if (form === was) return;
+  setMapPrefs({ form });
+  // between 3D forms the points morph; to or from a flat form, the map is rebuilt
+  if (is3D(form) && is3D(was) && S.map && S.map.setForm) { S.map.setForm(form); paintLens(); }
+  else paintMap(true);
+}
+function paintLens() {
+  const slot = document.querySelector('.map-lens-slot'), prefs = mapPrefs();
+  if (!slot) return;
+  if (!prefs.lens || !S.map) return slot.replaceChildren();
+  const list = S.map.groups(), view = panels();
+  const L = window.RookLayout, nodes = S.mapData.nodes, lit = S.mapLit.length ? L.pick(nodes, L.groups(nodes), S.mapLit) : null;
+  // a target may be spelled loosely, so the name shown is the one the vault uses
+  const named = (t) => {
+    const g = list.find((x) => x.key === t); if (g) return g.label;
+    const path = t.replace(/\/$|\.md$/gi, ''), want = path.toLowerCase() + '/';
+    const n = nodes.find((d) => String(d.folder || '').toLowerCase().startsWith(want)) || nodes.find((d) => [d.id, d.title].some((x) => String(x).toLowerCase().replace(/\.md$/, '') === path.toLowerCase()));
+    if (!n) return path.split('/').pop();
+    return String(n.folder || '').toLowerCase().startsWith(want) ? n.folder.split('/')[path.split('/').length - 1] : n.title;
+  };
+  const names = S.mapLit.map(named), label = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.length ? L.listNames(names) : '';
+  const qa = S.map.answer(lit ? { ids: lit, label } : null);
+  const forms = [[FLAT_FORMS, 'Flat form'], [SPACE_FORMS, '3D form']].map(([set, name]) => h('div', { cls: 'segmented', role: 'group', 'aria-label': name }, set.map(([id, label]) =>
+    h('button', { type: 'button', cls: id === prefs.form ? 'on' : '', 'aria-pressed': String(id === prefs.form), onClick: () => setMapForm(id) }, label))));
+  const sw = (key, label, sub, apply) => {
+    const inp = h('input', { type: 'checkbox' }); inp.checked = !!prefs[key];
+    inp.addEventListener('change', () => { setMapPrefs({ [key]: inp.checked }); apply(inp.checked); });
+    return h('label', { cls: 'map-opt' }, inp, h('span', null, h('b', { text: label }), sub ? h('small', { text: sub }) : null));
+  };
+  const flip = (set, key) => (set.includes(key) ? set.filter((k) => k !== key) : set.concat(key));
+  const redo = () => { applyView(); paintLens(); };
+  // A folder row: the name takes it off the map and brings it back; the button highlights it.
+  const row = (key, text, count, col, depth, kids, tip) => {
+    const off = S.mapOff.includes(key), on = S.mapLit.includes(key), open = S.lensOpen.has(key), dot = h('i', { cls: 'map-lens-dot' });
+    if (col) { dot.style.background = off ? 'transparent' : col; dot.style.boxShadow = `inset 0 0 0 1px ${col}`; }
+    const el = h('div', { cls: 'map-lens-line' + (on ? ' on' : '') + (off ? ' off' : '') },
+      kids ? h('button', { type: 'button', cls: 'map-lens-chev' + (open ? ' open' : ''), 'aria-label': `Folders inside ${text}`, 'aria-expanded': String(open),
+        onClick: () => { open ? S.lensOpen.delete(key) : S.lensOpen.add(key); paintLens(); } }, icon('chevron', 'sm')) : h('span', { cls: 'map-lens-chev' }),
+      h('button', { type: 'button', cls: 'map-lens-row', 'aria-pressed': String(!off), title: (tip ? tip + '. ' : '') + (off ? 'Put back on the map' : 'Take off the map'),
+        onClick: () => { S.mapOff = flip(S.mapOff, key); redo(); } }, col ? dot : null, h('span', { text }), count == null ? null : h('small', { cls: 'mono', text: num(count) })),
+      tool('eye', `${on ? 'Stop highlighting' : 'Highlight'} ${text}`, () => { S.mapLit = flip(S.mapLit, key); S.mapOff = S.mapOff.filter((k) => k !== key); redo(); }, { on }));
+    if (depth) el.style.paddingLeft = '18px';
+    return el;
+  };
+  // the folders one level down, with how many notes each holds
+  const inside = (g) => {
+    const n = new Map(), catchAll = g.key === '~other';
+    if (g.key === '' || g.key === '~') return [];
+    S.mapData.nodes.forEach((d) => {
+      if ((d.kind || 'note') !== 'note') return;
+      const parts = String(d.folder || '').split('/').filter(Boolean);
+      const path = catchAll ? (g.folders || []).includes(parts[0]) && parts[0] + '/' : parts[0] === g.key && parts.length > 1 && `${parts[0]}/${parts[1]}/`;
+      if (path) n.set(path, (n.get(path) || 0) + 1);
+    });
+    return [...n].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 100);
+  };
+  const folders = list.flatMap((g) => {
+    const kids = inside(g);
+    return [row(g.key, g.label, g.n, g.col, 0, kids.length > 0, ''),
+      ...(S.lensOpen.has(g.key) ? kids.map(([path, count]) => row(path, path.slice(0, -1).split('/').pop(), count, g.col, 1, false, '')) : [])];
+  });
+  const changed = S.mapOff.length || S.mapLit.length;
+  const min = tool('minus', view.lensMin ? 'Open the Lens up' : 'Minimise the Lens', () => { setPanels({ lensMin: !view.lensMin }); if (S.map.setInset) S.map.setInset(lensInset); paintLens(); }, { attrs: { 'aria-expanded': String(!view.lensMin) } });
+  const panel = h('div', { cls: 'map-menu map-lens', role: 'region', 'aria-label': 'Lens' },
+    h('div', { cls: 'pop-head' }, h('span', { cls: 'eyebrow', text: 'Lens' }), h('span', { cls: 'map-lens-acts' }, min, tool('x', 'Close the Lens', () => toggleLens(false)))),
+    ...(view.lensMin ? [] : [...forms,
+      h('div', { cls: 'map-lens-qa' }, h('b', { text: qa.q }), h('p', { cls: 'pop-help', text: qa.a })),
+      h('div', { cls: 'map-lens-head' }, h('span', { cls: 'eyebrow', text: 'Folders' }),
+        changed ? h('button', { type: 'button', cls: 'sec-link', onClick: () => { S.mapOff = []; S.mapLit = []; redo(); } }, 'Show all') : null),
+      h('div', { cls: 'map-lens-list' }, folders),
+      h('div', { cls: 'map-lens-head' }, h('span', { cls: 'eyebrow', text: 'Show' })),
+      h('div', { cls: 'map-lens-sws' },
+        is3D(prefs.form) ? sw('spin', 'Turn slowly', '', (v) => S.map.setSpin(v)) : null,
+        sw('hubNames', 'Names of hubs', '', (v) => S.map.setNames(v)),
+        sw('links', 'Links', '', (v) => S.map.setLinks(v)),
+        showOptions())].filter(Boolean)));
+  panel.addEventListener('scroll', () => { S.lensScroll = panel.scrollTop; });
+  slot.style.width = view.lensMin ? '' : `${view.lensW || 300}px`;
+  slot.replaceChildren(panel, ...(view.lensMin ? [] : [resizer('Lens width', () => panel.getBoundingClientRect().width, 'lensW', 240, 520, () => {
+    slot.style.width = `${panels().lensW}px`; if (S.map && S.map.setInset) S.map.setInset(lensInset); })]));
+  panel.scrollTop = S.lensScroll; // kept when a Show option rebuilds the map
+}
+
+// ---------- panels the user can resize or put away: the notes list and the Lens ----------
+const panels = () => ({ ...((S.cfg && S.cfg.panels) || {}) });
+function setPanels(patch) { S.cfg = { ...S.cfg, panels: { ...panels(), ...patch } }; VA.setConfig(S.cfg); }
+// A handle on a panel's right edge: drag it, or focus it and use the arrow keys.
+function resizer(label, width, key, min, max, apply) {
+  const el = h('div', { cls: 'resizer', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': label });
+  let from = null;
+  const set = (w) => { S.cfg = { ...S.cfg, panels: { ...panels(), [key]: Math.round(Math.max(min, Math.min(max, w))) } }; apply(); };
+  el.addEventListener('pointerdown', (e) => { e.preventDefault(); el.setPointerCapture(e.pointerId); from = { x: e.clientX, w: width() }; });
+  el.addEventListener('pointermove', (e) => { if (from) set(from.w + e.clientX - from.x); });
+  el.addEventListener('pointerup', () => { if (from) { from = null; setPanels({}); } });
+  el.addEventListener('keydown', (e) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); set(width() + (e.key === 'ArrowLeft' ? -20 : 20)); setPanels({}); });
+  return el;
+}
+function paintPanels() {
+  const view = $('view-notes'), p = panels(), tree = view.querySelector('.tree');
+  if (p.treeW) view.style.setProperty('--tree-w', `${p.treeW}px`);
+  view.classList.toggle('tree-min', !!p.treeMin);
+  if (tree.querySelector('.resizer')) return;
+  const set = (treeMin) => { setPanels({ treeMin }); paintPanels(); };
+  tree.append(tool('chevron', 'Show the notes list', () => set(false), { attrs: { id: 'tree-show' } }),
+    resizer('Notes list width', () => tree.getBoundingClientRect().width, 'treeW', 180, 480, paintPanels));
+  $('tree-tools').prepend(tool('back', 'Hide the notes list', () => set(true), { attrs: { id: 'tree-hide' } }));
 }
 // The legend steps through the changed notes, one per click.
 function cycleChange() {
@@ -741,12 +909,12 @@ function chatRow(c) {
     return h('div', { style: 'padding:9px 12px' }, inp);
   }
   return h('div', { cls: 'row-wrap' },
-    row('chat', c.title, chatPreview(c), chatMeta(c.when), () => openChat(c), { pinned: c.pinned }),
+    row('chat', c.title, chatPreview(c), c === S.live ? 'Replying…' : chatMeta(c.when), () => openChat(c), { pinned: c.pinned }),
     h('div', { cls: 'row-acts' },
       tool('pin', c.pinned ? 'Unpin ' + c.title : 'Pin ' + c.title, () => { c.pinned = !c.pinned; persist(); paintHome(); }, { title: c.pinned ? 'Unpin' : 'Pin', on: c.pinned }),
       tool('pen', 'Rename ' + c.title, () => { S.renaming = c.id; paintHome(); }, { title: 'Rename' }),
       tool('trash', 'Delete ' + c.title, () => {
-        const idx = S.chats.indexOf(c); S.chats.splice(idx, 1); if (S.cur === c) S.cur = null; persist(); paintHome();
+        if (c === S.live) stop(); const idx = S.chats.indexOf(c); S.chats.splice(idx, 1); if (S.cur === c) S.cur = null; persist(); paintHome();
         toast('Chat deleted.', { action: 'Undo', onAction: () => { S.chats.splice(idx, 0, c); persist(); paint(); } });
       }, { title: 'Delete' })));
 }
@@ -1072,25 +1240,22 @@ function onUpdate(u) {
 function autogrow() { const t = $('ask'); t.style.height = 'auto'; t.style.height = Math.min(180, t.scrollHeight) + 'px'; }
 function focusAsk() { (S.mini === 'bar' ? $('compact-input') : $('ask')).focus(); }
 function sendBtn(value, onSend) {
-  return S.streaming
+  return busyHere()
     ? h('button', { type: 'button', cls: 'send', 'aria-label': 'Stop generating', title: 'Stop (Esc)', onClick: stop }, h('span', { cls: 'stop-sq', 'aria-hidden': 'true' }))
     : h('button', { type: 'button', cls: 'send', 'aria-label': 'Send', title: 'Send (Enter)', disabled: !value.trim(), onClick: onSend }, icon('up', 'sm'));
 }
 function paintAsk() {
   $('askbar').classList.toggle('hidden', S.view === 'settings');
-  $('askbar').classList.toggle('busy', S.streaming);
+  $('askbar').classList.toggle('busy', busyHere());
   $('send-slot').replaceChildren(sendBtn($('ask').value || (ATTACH.length ? '.' : ''), () => send($('ask').value)));
   $('ask-files').replaceChildren(...attachNodes());
   const ctx = noteShowing() && S.noteCtx;
   const dropLabel = S.noteSel ? 'Ask about the whole note' : 'Ask without this note';
   $('ask-ctx-slot').replaceChildren(...(ctx ? [h('span', { cls: 'ask-ctx' }, icon('file', 'sm'), h('span', { text: `About: ${S.note.title}${S.noteSel ? ' · highlighted text' : ''}` }),
     h('button', { type: 'button', 'aria-label': dropLabel, title: dropLabel, onClick: () => { if (S.noteSel) S.noteSel = ''; else S.noteCtx = false; paintAsk(); } }, icon('x', 'sm')))] : []));
-  const agent = agentLabel();
-  $('ask-hint').replaceChildren((S.cfg.readScope === 'vault' ? 'Reads only inside your vault · writes only inside your vault' : 'Reads anywhere on this PC · writes only inside your vault') + (S.cfg.webSearch === false ? '' : ' · searches the web'),
-    ' · ', h('button', { type: 'button', cls: 'hint-btn', title: 'Choose the model and effort (or type /agent)', onClick: () => (popKind === 'agent' ? closePop() : openAgentPop()) }, agent || '/agent'));
   // compact strip
-  const bot = lastBot();
-  $('compact').classList.toggle('busy', S.streaming);
+  const bot = S.streaming ? liveBot() : lastBot();
+  $('compact').classList.toggle('busy', busyHere());
   $('compact-status').textContent = S.streaming ? (bot?.blocks.some((b) => b.t === 'tool' && b.status === 'running') ? 'Working' : 'Writing') : bot?.error ? 'Failed' : bot?.done && S.mini ? 'Done' : 'Quick capture';
   $('compact-send').replaceChildren(sendBtn($('compact-input').value, () => send($('compact-input').value)));
 }
@@ -1111,7 +1276,7 @@ function setMini(mode) {
 function toggleMini() { setMini(S.mini ? false : lastMini()); }
 
 // ---------- navigation ----------
-const NAV = [['home', 'Chat'], ['notes', 'Notes'], ['tasks', 'Tasks']];
+const NAV = [['home', 'Chat'], ['notes', 'Notes']];
 function go(view) {
   const from = S.view;
   if (view !== S.view && S.view !== 'settings') S.prevView = S.view;
@@ -1129,7 +1294,6 @@ function paint() {
   if (el === 'view-home') paintHome();
   else if (el === 'view-chat') paintChat();
   else if (S.view === 'notes') { paintTree(); paintPane(); }
-  else if (S.view === 'tasks') paintTasks();
   else if (S.view === 'settings') paintSettings();
   paintAsk();
 }
@@ -1153,7 +1317,6 @@ const SHORTCUTS = [
   ['settings', 'Settings', 'Ctrl+,', () => go('settings')],
   ['chat', 'Go to Chat', 'Ctrl+1', () => go('home')],
   ['notes', 'Go to Notes', 'Ctrl+2', () => go('notes')],
-  ['tasks', 'Go to Tasks', 'Ctrl+3', () => go('tasks')],
   ['search', 'Search notes and chats', 'Ctrl+K', () => openPalette()],
   ['voice', 'Hold to talk', 'Alt+V', () => voiceHoldKey()],
   ['summon', 'Show or hide Rook, from any app', 'Ctrl+Alt+Space', () => {}], // these two are registered system-wide by the main process
@@ -1204,7 +1367,7 @@ function paintTools() {
     tool('settings', 'Settings', () => go('settings'), { title: `Settings (${keyHint('settings')})` }));
   $('compact-expand').replaceChildren(tool('chat', 'Side chat', () => setMini('panel'), { title: 'Show the chat' }),
     tool('expand', 'Return to window', () => setMini(false), { title: `Return to window (${keyHint('mini')})` }));
-  $('panel-tools').replaceChildren(tool('clock', 'Saved chats', () => { if (S.streaming) return toast('Wait for the reply to finish, or stop it first.'); S.plist = !(S.plist && !S.cur); S.cur = null; go('home'); }, { title: 'Saved chats' }),
+  $('panel-tools').replaceChildren(tool('clock', 'Saved chats', () => { S.plist = !(S.plist && !S.cur); S.cur = null; go('home'); }, { title: 'Saved chats' }),
     tool('plus', 'New conversation', newChat, { title: `New conversation (${keyHint('newChat')})` }),
     tool('compact', 'Quick-capture bar', () => setMini('bar'), { title: 'Shrink to a bar' }),
     tool('expand', 'Return to window', () => setMini(false), { title: `Return to window (${keyHint('mini')})` }));
@@ -1229,7 +1392,7 @@ function wire() {
   document.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   document.addEventListener('drop', (e) => { if (e.dataTransfer?.files?.length) { e.preventDefault(); addFiles(e.dataTransfer.files); } });
   $('ask').addEventListener('paste', (e) => { if (e.clipboardData?.files?.length) { e.preventDefault(); addFiles(e.clipboardData.files); } });
-  document.addEventListener('mousedown', (e) => { if (popKind && !e.target.closest('#ask-pop, .hint-btn, #ask, #mic-slot')) closePop(); });
+  document.addEventListener('mousedown', (e) => { if (popKind && !e.target.closest('#ask-pop, #ask, #mic-slot')) closePop(); });
   $('win-min').addEventListener('click', () => VA.win.minimize());
   $('win-max').addEventListener('click', () => VA.win.maximize());
   $('win-close').addEventListener('click', () => VA.win.close());
@@ -1255,7 +1418,7 @@ function wire() {
     const combo = comboOf(e);
     const hit = combo && SHORTCUTS.find(([a]) => keyOf(a) === combo);
     if (hit) { e.preventDefault(); if (!e.repeat || hit[0] !== 'voice') hit[3](); }
-    else if (e.key === 'Escape' && S.streaming) stop();
+    else if (e.key === 'Escape' && busyHere()) stop();
   }, true);
 }
 

@@ -14,8 +14,20 @@
   //   - Python.md -> Learning/Python.md     move or rename
   //   - delete Old note.md                  to the Recycle Bin
   // While the block is still streaming in, the partial tag is hidden too.
-  function splitMoves(src) {
-    src = String(src);
+  // A <highlight> block names folders and notes to light up on the map, one per line; it comes out of the text too.
+  function takeHighlight(src) {
+    const m = /<highlight>/.exec(src);
+    if (!m) return { src: src.replace(/<h(i(g(h(l(i(g(h(t)?)?)?)?)?)?)?)?$/, ''), list: [] };
+    const j = src.indexOf('</highlight>', m.index), body = j < 0 ? '' : src.slice(m.index + m[0].length, j);
+    const rest = j < 0 ? '' : src.slice(j + '</highlight>'.length);
+    const list = body.split('\n').map((l) => l.replace(/^\s*[-*•]\s*/, '').trim().replace(/^\[\[|\]\]$/g, '').replace(/^[`"']|[`"']$/g, '').replace(/\\/g, '/').replace(/^\.?\/+/, '')).filter(Boolean);
+    return { src: src.slice(0, m.index).trimEnd() + (rest.trim() ? '\n\n' + rest.trim() : ''), list: list.slice(0, 200) };
+  }
+  function splitMoves(reply) {
+    const h = takeHighlight(String(reply)), out = splitFiles(h.src);
+    return h.list.length ? { ...out, highlight: h.list } : out;
+  }
+  function splitFiles(src) {
     const m = /<(files|moves)>/.exec(src);
     if (!m) return { text: src.replace(/<(f(i(l(e(s)?)?)?)?|m(o(v(e(s)?)?)?)?)?$/, ''), moves: [] };
     const i = m.index, close = `</${m[1]}>`, j = src.indexOf(close, i);

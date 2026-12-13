@@ -1,82 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { tasksIn, setTask, linksIn, isEmptyNote, health, linkNotePath, graph } = require('../src/vaultscan');
-
-const NOTE = ['# Plan', '', '- [ ] Call Sam about [[Proofs]]', '  - [x] Send the file', '1. [ ] Numbered one', '```', '- [ ] not a task, this is code', '```', '- [ ]', '* [X] Done with a capital'].join('\n');
-
-test('tasks are found with their line and state; code blocks and empty boxes are skipped', () => {
-  assert.deepEqual(tasksIn(NOTE), [
-    { line: 2, done: false, text: 'Call Sam about [[Proofs]]' },
-    { line: 3, done: true, text: 'Send the file' },
-    { line: 4, done: false, text: 'Numbered one' },
-    { line: 9, done: true, text: 'Done with a capital' }
-  ]);
-});
-
-test('ticking a task changes only its box', () => {
-  const r = setTask(NOTE, { line: 2, text: 'Call Sam about [[Proofs]]', done: true });
-  assert.equal(r.line, 2);
-  assert.equal(r.content, NOTE.replace('- [ ] Call Sam', '- [x] Call Sam'));
-  const back = setTask(r.content, { line: 2, text: 'Call Sam about [[Proofs]]', done: false });
-  assert.equal(back.content, NOTE);
-});
-
-test('a task that moved is found by its text; one that is gone or already in that state is refused', () => {
-  const moved = 'New first line\n\n' + NOTE;
-  const r = setTask(moved, { line: 2, text: 'Call Sam about [[Proofs]]', done: true });
-  assert.equal(r.line, 4);
-  assert.match(r.content.split('\n')[4], /^- \[x\] Call Sam/);
-  assert.equal(setTask(NOTE, { line: 2, text: 'Something else', done: true }), null);
-  assert.equal(setTask(NOTE, { line: 3, text: 'Send the file', done: true }), null); // already ticked
-  assert.equal(setTask(NOTE, { line: 6, text: 'not a task, this is code', done: true }).line, 6); // the caller only lists real tasks; the box itself is still found
-});
-
-test('Windows line endings survive a tick', () => {
-  const r = setTask('- [ ] one\r\n- [ ] two\r\n', { line: 1, text: 'two', done: true });
-  assert.equal(r.content, '- [ ] one\r\n- [x] two\r\n');
-});
+const { linksIn, graph } = require('../src/vaultscan');
 
 test('links: aliases and headings are cut off; code, same-note headings and template placeholders are skipped', () => {
   const t = 'See [[Budget|the numbers]] and [[Plan#Risks]].\n`[[not a link]]` [[#Heading]] [[{{date}}]]\n```\n[[in code]]\n```\n![[cover.png]]';
   assert.deepEqual(linksIn(t), [{ target: 'Budget', line: 0 }, { target: 'Plan', line: 0 }, { target: 'cover.png', line: 5 }]);
-});
-
-test('an empty note has nothing but frontmatter, comments and its own title', () => {
-  assert.equal(isEmptyNote('Projects/Atlas.md', '---\ntags: [a]\n---\n# Atlas\n\n%% todo %%\n'), true);
-  assert.equal(isEmptyNote('Untitled.md', ''), true);
-  assert.equal(isEmptyNote('Projects/Atlas.md', '# Atlas\n\nOne line.'), false);
-  assert.equal(isEmptyNote('Projects/Atlas.md', '# Something else'), false);
-});
-
-test('the health check reports broken links, empty notes, unlinked notes and repeated names', () => {
-  const notes = [
-    { rel: 'Projects/Plan.md', text: 'Links to [[Budget]], [[Missing note]], [[missing note]] again, ![[cover.png]] and ![[lost.png]].' },
-    { rel: 'Projects/Budget.md', text: 'Numbers.' },
-    { rel: 'Ideas.md', text: 'On its own.' },
-    { rel: 'Untitled.md', text: '' },
-    { rel: 'Inbox/Untitled.md', text: 'Has text.' },
-    { rel: 'CLAUDE.md', text: 'Instructions for the agent.' },
-    { rel: 'Daily/2026-11-11.md', text: 'A daily note with no links.' },
-    { rel: 'Archive/Budget.md', text: 'Old numbers, see [[Projects/Plan]].' },
-    { rel: 'Templates/daily.md', text: '[[Nowhere]] - [ ] placeholder' }
-  ];
-  const h = health(notes, ['Attachments/Cover.PNG']);
-  assert.equal(h.notes, 9);
-  assert.deepEqual(h.broken.map((b) => `${b.file} -> ${b.target}`), ['Projects/Plan.md -> Missing note', 'Projects/Plan.md -> lost.png']);
-  assert.deepEqual(h.empty, [{ file: 'Untitled.md', empty: true, untitled: true }, { file: 'Inbox/Untitled.md', empty: false, untitled: true }]);
-  // [[Budget]] reaches Archive/Budget.md (the shorter path wins, as in Obsidian), so the other Budget has no links.
-  // The daily note, the template, the untitled notes and CLAUDE.md are not listed here; two Untitled notes are not reported as a shared name either.
-  assert.deepEqual(h.orphans, ['Projects/Budget.md', 'Ideas.md']);
-  assert.deepEqual(h.duplicates, [{ name: 'Budget', files: ['Archive/Budget.md', 'Projects/Budget.md'] }]);
-});
-
-test('a note for a broken link goes where the link says, or beside the note that links to it', () => {
-  assert.equal(linkNotePath('Projects/Atlas/Plan.md', 'Printer quote'), 'Projects/Atlas/Printer quote.md');
-  assert.equal(linkNotePath('Plan.md', 'Printer quote'), 'Printer quote.md');
-  assert.equal(linkNotePath('Projects/Plan.md', 'People/Sam.md'), 'People/Sam.md');
-  assert.equal(linkNotePath('Projects/Plan.md', 'What? Why: "now"'), 'Projects/What Why now.md');
-  assert.equal(linkNotePath('Projects/Plan.md', '../../outside'), null);
-  assert.equal(linkNotePath('Projects/Plan.md', '???'), null);
 });
 
 test('graph: notes, attachments and missing notes as kinds, each link once', () => {
@@ -84,8 +12,25 @@ test('graph: notes, attachments and missing notes as kinds, each link once', () 
     { rel: 'a.md', text: '[[b]] and [[b|again]] ![[c.png]] [[Nowhere]] [[gone.pdf]] `[[code]]`' },
     { rel: 'd/b.md', text: '[[a]] [[nowhere]]' },
     { rel: 'big.md', text: null }], ['img/c.png']);
-  assert.deepEqual(g.nodes.map((n) => [n.id, n.kind]), [['a.md', 'note'], ['d/b.md', 'note'], ['big.md', 'note'], ['img/c.png', 'file'], ['missing:nowhere', 'missing']]);
-  assert.deepEqual(g.edges, [[0, 1], [0, 3], [0, 4], [1, 4]]);
+  assert.deepEqual(g.nodes.map((n) => [n.id, n.kind]), [['a.md', 'note'], ['d/b.md', 'note'], ['big.md', 'note'], ['img/c.png', 'file'], ['missing:nowhere', 'missing'], ['folder:d/', 'folder']]);
+  assert.deepEqual(g.edges, [[0, 1], [0, 3], [0, 4], [1, 4], [1, 5]]);
+});
+
+test('graph: tags join the notes that use them; folders join their notes and their parent folder', () => {
+  const g = graph([
+    { rel: 'a.md', text: '---\ntags: [Idea, work]\n---\nSee #idea' },
+    { rel: 'p/q/b.md', text: '#work and `#notatag`' }]);
+  const id = (k) => g.nodes.findIndex((n) => n.id === k);
+  assert.deepEqual(g.nodes.map((n) => n.id).slice(2).sort(), ['folder:p/', 'folder:p/q/', 'tag:idea', 'tag:work']);
+  const has = (a, b) => g.edges.some(([x, y]) => (x === id(a) && y === id(b)) || (x === id(b) && y === id(a)));
+  assert.ok(has('a.md', 'tag:idea') && has('a.md', 'tag:work') && has('p/q/b.md', 'tag:work'));
+  assert.ok(has('p/q/b.md', 'folder:p/q/') && has('folder:p/q/', 'folder:p/'));
+  assert.equal(g.nodes[id('folder:p/q/')].title, 'q');
+});
+
+test('tags: inline and frontmatter, not code, links, headings or numbers', () => {
+  const { tagsIn } = require('../src/vaultscan');
+  assert.deepEqual(tagsIn('---\ntags:\n  - Alpha\n  - "beta"\n---\n# Heading\nText #gamma/sub, issue #12 [[x#y]] `#code` [a](b#c)\n```\n#fenced\n```'), ['alpha', 'beta', 'gamma/sub']);
 });
 
 test('workflows: each ### "Trigger" under ## Workflows, with a blank left for the user to fill', () => {
@@ -95,4 +40,34 @@ test('workflows: each ### "Trigger" under ## Workflows, with a blank left for th
     { label: 'Start my day', prompt: 'Start my day', fill: '', desc: 'Create 01 Daily/x.md from Daily.' },
     { label: 'What do I think about ___?', prompt: 'What do I think about ___?', fill: 'What do I think about ', desc: 'Search the vault.' }]);
   assert.deepEqual(workflowsIn('# No workflows here'), []);
+});
+
+test('note dates: from the file name, then created:/date: in frontmatter, then the file times', () => {
+  const { noteDate } = require('../src/vaultscan');
+  const local = (y, m, d, h = 0, mi = 0) => new Date(y, m - 1, d, h, mi).getTime();
+  assert.equal(noteDate('Daily/2024/2024-03-05.md', '---\ncreated: 2020-01-01\n---', 1, 2), local(2024, 3, 5));
+  assert.equal(noteDate('Meetings/2024-03-05 standup.md', '', 1, 2), local(2024, 3, 5));
+  assert.equal(noteDate('Ideas/plan.md', '---\ntitle: x\ncreated: "2023-11-20T09:30"\n---\nBody', 1, 2), local(2023, 11, 20, 9, 30));
+  assert.equal(noteDate('Ideas/plan.md', '---\ndate: 2022-07-01\n---', 1, 2), local(2022, 7, 1));
+  assert.equal(noteDate('2024-02-31.md', 'date: 2021-01-01 (not frontmatter)', 0, 5000), 5000, 'no such day, no frontmatter: the change time');
+  assert.equal(noteDate('a.md', null, 7000, 5000), 7000, 'birth time before change time');
+  assert.equal(noteDate('a.md', '', 0, 0), null);
+});
+
+test('graph: note nodes carry t, len and daily; only paths that fit the daily pattern are daily', () => {
+  const { dailyTest } = require('../src/vaultscan');
+  const g = graph([
+    { rel: 'Journal/2025/2025-01-02.md', text: 'hello', mtimeMs: 9 },
+    { rel: 'Journal/2025-01-03.md', text: 'x', mtimeMs: 9 },
+    { rel: 'big.md', text: null, size: 2e6, mtimeMs: 1234 },
+    { rel: 'link.md', text: '[[Nowhere]]', mtimeMs: 9 }], [], { dailyPattern: 'Journal/{YYYY}/{YYYY}-{MM}-{DD}.md' });
+  const pick = (n) => [n.id, n.t, n.len, n.daily];
+  assert.deepEqual(g.nodes.slice(0, 4).map(pick), [
+    ['Journal/2025/2025-01-02.md', new Date(2025, 0, 2).getTime(), 5, true],
+    ['Journal/2025-01-03.md', new Date(2025, 0, 3).getTime(), 1, false],
+    ['big.md', 1234, 2e6, false],
+    ['link.md', 9, 11, false]]);
+  assert.equal(g.nodes.find((n) => n.kind === 'missing').t, undefined, 'only notes are dated');
+  assert.equal(graph([{ rel: 'Journal/2025/2025-01-02.md', text: '' }]).nodes[0].daily, false, 'no pattern, no daily notes');
+  assert.ok(dailyTest('D (old)/{YYYY}-{MM}-{DD}.md')('d (old)/2025-01-02.md'), 'pattern text is literal, case ignored');
 });

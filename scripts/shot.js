@@ -30,16 +30,64 @@ const titles = ['Atlas launch plan', '1-1 with Sam', 'Budget', 'Checklist', 'Pri
 const folders = ['Projects/Atlas/', 'Meetings/', 'Projects/Atlas/', 'Projects/Atlas/', 'Projects/Atlas/', 'Projects/Atlas/', 'Projects/Atlas/', 'Projects/Atlas/', 'Reading/', 'Reading/', 'Reviews/', 'Reviews/', 'Travel/', 'Travel/', '', 'Reading/', 'Projects/Atlas/', 'Projects/Atlas/', 'Meetings/', '', '', '', '', ''];
 const all = titles.map((t, i) => ({ file: folders[i] + t + '.md', title: t, folder: folders[i], mtimeMs: now - i * 5 * 3600e3 }));
 all.unshift({ file: 'Daily/2026-11-11.md', title: '2026-11-11', folder: 'Daily/', mtimeMs: now });
-const tasks = [
-  { ...all[1], tasks: [{ line: 22, done: false, text: 'Confirm proof dates with [[1-1 with Sam]]' }, { line: 23, done: false, text: 'Chase the **revised** printer quote' }] },
-  { ...all[0], tasks: [{ line: 4, done: false, text: 'Book the Lisbon flights #travel' }] },
-  { ...all[14], tasks: [{ line: 2, done: false, text: 'Check `proofs` folder for the cover draft' }, { line: 3, done: false, text: 'Renew the typeface licence' }] }];
-const healthData = { notes: 25, broken: [{ file: 'Projects/Atlas/Atlas launch plan.md', target: 'Missing note', line: 12 }, { file: 'Meetings/1-1 with Sam.md', target: 'Proof calendar', line: 3 }],
-  empty: [{ file: 'Untitled.md', empty: true, untitled: true }, { file: 'Untitled 2.md', empty: false, untitled: true }], orphans: ['Gift ideas.md', 'Recipes.md'],
-  duplicates: [{ name: 'Budget', files: ['Archive/Budget.md', 'Projects/Atlas/Budget.md'] }] };
 let lastPrompt = '';
 const E = [[1,2],[1,3],[1,4],[1,5],[1,6],[1,7],[1,8],[1,17],[1,18],[2,5],[2,8],[2,19],[5,3],[6,16],[7,16],[9,10],[9,16],[11,1],[11,12],[11,9],[13,14],[0,1],[0,2],[0,11],[15,1],[15,9],[18,19],[21,15]];
-const graph = { nodes: all.map((n) => ({ id: n.file, title: n.title, folder: n.folder, kind: 'note' })).concat([{ id: 'Attachments/cover-draft.png', title: 'cover-draft.png', folder: 'Attachments/', kind: 'file' }, { id: 'missing:missing note', title: 'Missing note', folder: '', kind: 'missing' }]), edges: E.concat([[2, 25], [2, 26]]) };
+// The map goes through the real graph builder, so tags and folders appear as they would in a vault.
+const TAGS = ['atlas', 'launch', 'print', 'reading', 'review', 'travel', 'idea', 'people'];
+let graph = require('../src/vaultscan').graph(all.map((n, i) => ({ rel: n.file,
+  text: E.filter(([a]) => a === i).map(([, b]) => `[[${all[b].title}]]`).join(' ') + (i === 2 ? ' ![[cover-draft.png]] [[Missing note]]' : '')
+    + ' ' + TAGS.filter((_, k) => (i * 3 + k * 5) % 7 < 2).map((t) => '#' + t).join(' ') })), ['Attachments/cover-draft.png']);
+// A bigger sample vault for the 3D forms, shaped like a real one (from the map redesign's prototypes): hub notes
+// in topic folders with their notes around them, runs of daily notes, clippings, and loose notes at the root.
+// It goes through the real graph builder, dates and daily pattern included.
+function sampleVault() {
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pick = (a) => a[(rnd() * a.length) | 0];
+  const DAY = 864e5, START = new Date(2024, 0, 1).getTime(), END = new Date(2026, 11, 12).getTime();
+  const recent = () => START + Math.pow(rnd(), 0.55) * (END - START);
+  const notes = [], used = new Set();
+  const add = (title, folder, t, rel) => {
+    let name = title, k = 2; while (used.has(name.toLowerCase())) name = `${title} ${k++}`; used.add(name.toLowerCase());
+    notes.push({ rel: rel || `${folder}${name}.md`, name, links: [], t, len: (2 + rnd() * 14) | 0 }); return notes.length - 1;
+  };
+  const link = (a, b) => { if (a !== b && a != null && b != null) notes[a].links.push(notes[b].name); };
+  const home = add('Home', '', START);
+  const hubDefs = { Projects: ['Rook', 'Groove', 'Kitchen remodel', 'Thesis', 'Garden plan'], Areas: ['Health', 'Finance', 'Reading', 'Writing', 'Career'],
+    Resources: ['Programming', 'Design', 'Cooking', 'Philosophy', 'Music theory'], Ideas: ['Idea index'] };
+  const topics = { Projects: ['Electron', 'WSL', 'Graph layout', 'Release', 'Tiles', 'Cabinets', 'Chapter', 'Seedlings'], Areas: ['Sleep', 'Budget', 'Running', 'Taxes', 'Novel', 'Essay', 'Resume', 'Habits'],
+    Resources: ['React', 'Canvas API', 'Colour', 'Typography', 'Bread', 'Stoicism', 'Chords', 'Rust'], Ideas: ['Podcast', 'Board game', 'Newsletter', 'Shop', 'Workshop', 'Zine'] };
+  const words = ['notes', 'plan', 'research', 'draft', 'log', 'review', 'checklist', 'questions', 'outline', 'sources', 'summary'];
+  const hubs = [], byGroup = {};
+  for (const [g, list] of Object.entries(hubDefs)) for (const t of list) {
+    const hb = add(t, g + '/', START + rnd() * 1000 * DAY); hubs.push(hb); link(home, hb);
+    const local = [];
+    for (let k = 0, kids = g === 'Ideas' ? 34 : 10 + ((rnd() * 26) | 0); k < kids; k++) {
+      const c = add(`${pick(topics[g])} ${pick(words)}`, `${g}/${t}/`, recent()); local.push(c);
+      link(c, rnd() < 0.85 ? hb : pick(local));
+      if (local.length > 2 && rnd() < 0.45) link(c, pick(local));
+      if (rnd() < 0.09) link(c, pick(hubs));
+    }
+    (byGroup[g] = byGroup[g] || []).push(...local, hb);
+  }
+  for (const c of byGroup.Ideas) if (rnd() < 0.35) link(c, pick(byGroup.Projects));
+  const daily = []; let on = false;
+  for (let t = START; t <= END; t += DAY) {
+    const p = (t - START) / (END - START);
+    on = on ? rnd() < 0.66 + p * 0.22 : rnd() < 0.035 + p * 0.12;
+    if (!on) continue;
+    const d = new Date(t), iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const di = add(iso, '', t, `Daily/${d.getFullYear()}/${iso}.md`); daily.push(di);
+    if (daily.length > 1 && rnd() < 0.5) link(di, daily[daily.length - 2]);
+    if (rnd() < 0.7) link(di, pick(hubs));
+  }
+  for (let i = 0; i < 46; i++) { const c = add(`Clipping ${pick(topics.Resources)} ${pick(words)}`, 'Clippings/', recent()); if (rnd() < 0.85) link(c, pick(byGroup.Resources)); if (rnd() < 0.25) link(c, pick(byGroup.Projects)); }
+  for (let i = 0; i < 26; i++) add(i ? `Untitled ${i}` : 'Untitled', 'Inbox/', recent());
+  const ymd = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const input = notes.map((n) => ({ rel: n.rel, mtimeMs: n.t,
+    text: `---\ncreated: ${ymd(n.t)}\n---\n` + n.links.map((x) => `[[${x}]]`).join(' ') + '\n' + 'Some words. '.repeat(Math.round(Math.pow(2, n.len / 2.2) * 6)) }));
+  const g = require('../src/vaultscan').graph(input, [], { dailyPattern: 'Daily/{YYYY}/{YYYY}-{MM}-{DD}.md' });
+  return { graph: g, list: notes.map((n) => { const i = n.rel.lastIndexOf('/'); return { file: n.rel, title: n.rel.slice(i + 1, -3), folder: i < 0 ? '' : n.rel.slice(0, i + 1), mtimeMs: n.t }; }) };
+}
 const noteText = `---
 tags: [atlas, launch]
 status: active
@@ -81,7 +129,7 @@ for (const [c, f] of Object.entries({ 'config:get': () => cfg, 'config:set': (_,
   'attach:save': (_, { name }) => 'Attachments/' + name, 'schedule:runWeekly': () => ({ ok: true }),
   'change:get': () => ({ hasBackup: true, before: '# Atlas launch plan\n\nThe plan for shipping Atlas.\n\n## Still open\n\n- Printer quote\n- Cover typeface licence\n- Launch date\n\n## Notes\n\nNothing yet.\n', now: '# Atlas launch plan\n\nThe plan for shipping Atlas.\n\n## Still open\n\n- Printer quote, revised figure due Friday\n- Cover typeface licence\n- Launch date\n- Confirm proof dates with Sam\n\n## Notes\n\nNothing yet.\n' }),
   'change:revert': () => true, 'attach:discard': () => true,
-  'tasks:list': () => tasks, 'tasks:set': (_, t) => ({ ok: true, line: t.line }), 'vault:health': () => healthData, 'health:trash': () => true, 'health:create': (_, { target }) => `Projects/Atlas/${target}.md`,
+  
   'clip:fetch': (_, url) => ({ ok: true, url, title: 'How book printing works', text: 'Offset printing uses plates. '.repeat(20), truncated: false }), 'schedule:runPrompt': () => ({ ok: true, text: 'Done.' }), 'note:undoCreate': () => true,
   'voice:status': () => ({ installed: false, installing: false, percent: 0, sizeMb: 157 }), 'voice:install': () => ({ ok: true }), 'voice:remove': () => true, 'voice:transcribe': () => 'hello from the microphone',
   'setup:detect': () => ({ name: 'Sam', vaults: ['C:\\Users\\sam\\Documents\\Vault'], claudePath: '/home/sam/.local/bin/claude', wsl: true }),
@@ -122,6 +170,14 @@ app.whenReady().then(async () => {
   await js(`[...document.querySelectorAll('#view-home .row')].find(b=>b.textContent.includes('Atlas: what')).click()`); await wait(300);
   await js(`document.getElementById('scroller').scrollTop = 0`); await snap('2-chat');
   await js(`document.getElementById('scroller').scrollTop = 99999`); await snap('3-chat-bottom');
+  // a reply keeps running when the user goes home in the middle of it, and lands in its own chat
+  await js(`window.__live = S.cur; send('Keep going while I look elsewhere')`); await wait(100);
+  await js(`document.querySelector('.back-link').click()`); await wait(200);
+  await check('reply still running at home', `S.streaming && !!S.live && S.cur === null && !document.getElementById('askbar').classList.contains('busy')`);
+  await js(`onEvent({ type: 'stream_event', event: { delta: { type: 'text_delta', text: 'Done meanwhile.' } } }); onEvent({ type: 'done', code: 0 })`); await wait(200);
+  await check('reply finished in its own chat', `!S.streaming && !S.live && __live.msgs.at(-1).done && __live.msgs.at(-1).blocks[0].text === 'Done meanwhile.'`);
+  await snap('3b-home-after-reply');
+  await js(`[...document.querySelectorAll('#view-home .row')].find(b=>b.textContent.includes('Atlas: what')).click()`); await wait(300);
   // back to a chat from another page: it shows the latest message, not the top
   await js(`document.getElementById('scroller').scrollTop = 0; go('notes')`); await wait(200);
   await js(`go('home')`); await wait(300);
@@ -150,7 +206,6 @@ app.whenReady().then(async () => {
   await js(`document.getElementById('ask').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`); await wait(300); await snap('3f-agent');
   await js(`[...document.querySelectorAll('#ask-pop .segmented button')].find(b=>b.textContent==='Opus').click()`); await wait(200);
   await js(`{const r=document.querySelector('.pop-range'); r.value='3'; r.dispatchEvent(new Event('input')); r.dispatchEvent(new Event('change'))}`); await wait(300); await snap('3g-agent-set');
-  await check('hint after /agent', `document.querySelector('.hint-btn').textContent`);
   notes.push('saved model/effort: ' + cfg.model + '/' + cfg.effort);
   await key({ key: 'Escape' }); await check('popup closed by Esc', `document.getElementById('ask-pop').classList.contains('hidden')`);
   // attachments
@@ -174,9 +229,12 @@ app.whenReady().then(async () => {
   // the map's Show menu: Rook's changes, hidden notes, attachments, missing notes
   await js(`S.cur = S.chats[0]; S.graphStale = true; paintPane()`); await wait(800);
   await check('changes legend', `(document.querySelector('.map-legend')||{}).textContent`);
-  await js(`document.querySelector('.map-show').click()`); await wait(200);
-  await js(`[...document.querySelectorAll('.map-opt input')].slice(1).forEach(i=>{i.checked=true; i.dispatchEvent(new Event('change'))})`); await wait(900);
-  await js(`document.querySelector('.map-show').click()`); await wait(200); await snap('5c-map-show');
+  await js(`document.querySelector('.map-lens-btn').click()`); await wait(300);
+  for (const k of ['hidden', 'files', 'missing']) { await js(`{const i=document.querySelector('[data-show="${k}"]'); i.checked=true; i.dispatchEvent(new Event('change'))}`); await wait(700); }
+  await snap('5c-map-show');
+  await check('lens with a note open', `[document.getElementById('view-notes').classList.contains('with-side'), !!document.querySelector('.map-lens'), document.querySelector('.map-lens-slot').offsetWidth > 0]`);
+  await js(`document.querySelector('.map-lens-btn').click()`); await wait(300);
+  await check('tabs, sidebar filter, pane switch', `[[...document.querySelectorAll('#topnav button')].map(b=>b.textContent), document.querySelectorAll('#tree-tools input').length, !!document.getElementById('pane-seg')]`);
   await check('map counts with attachments and missing', `S.map.counts`);
   await check('no one-click hide buttons', `document.querySelectorAll('.tree-act, .reader-bar [aria-label*="Hide"]').length`);
   await js(`{const r=[...document.querySelectorAll('.tree-row')].find(r=>r.textContent.trim()==='Atlas launch plan'); const b=r.getBoundingClientRect(); r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:b.left+60,clientY:b.top+10}))}`); await wait(200); await snap('5c2-context');
@@ -199,22 +257,87 @@ app.whenReady().then(async () => {
   await js(`send('What does this mean?')`); await wait(300);
   notes.push('passage sent to the agent: ' + /<<<PASSAGE\nPrinter quote/.test(lastPrompt) + ', note named: ' + lastPrompt.includes('Atlas launch plan.md'));
   w.webContents.send('chat:event', { type: 'done', code: 0 }); await wait(200);
-  // tasks page
-  await js(`[...document.querySelectorAll('#topnav button')][2].click()`); await wait(500); await snap('6-tasks');
-  await check('tasks count', `document.getElementById('tasks-count').textContent`);
-  await js(`document.querySelector('.task-row input').click()`); await wait(300);
-  await check('after ticking one', `[document.querySelectorAll('.task-row.done').length, document.getElementById('tasks-count').textContent]`);
-  await js(`{const i=document.querySelector('#view-tasks .filter input'); i.value='lisbon'; i.dispatchEvent(new Event('input'))}`); await wait(200);
-  await check('tasks filtered to', `[...document.querySelectorAll('.task-row')].map(r=>r.textContent)`);
-  await key({ key: '3', code: 'Digit3', ctrlKey: true }); await check('Ctrl+3 view', `document.querySelector('.view.active').id`);
-  // health pane
-  await js(`[...document.querySelectorAll('#topnav button')][1].click()`); await wait(300);
-  await js(`[...document.querySelectorAll('#pane-seg button')].find(b=>b.textContent==='Health').click()`); await wait(500); await snap('7-health');
-  await check('health sections', `[...document.querySelectorAll('.health-head h2')].map(x=>x.textContent)`);
-  await js(`document.getElementById('health-pane').scrollTop = 9999`); await snap('7b-health-bottom');
-  await js(`[...document.querySelectorAll('.health-acts button')].find(b=>b.textContent==='Ask Rook').click()`); await wait(300);
-  notes.push('health fix prompt: ' + lastPrompt.slice(0, 90));
-  w.webContents.send('chat:event', { type: 'done', code: 0 }); await wait(200);
+  // the map's 3D forms and the Lens, on the bigger sample vault in a bigger window
+  {
+    const big = sampleVault(), small = { graph, all: all.slice() };
+    graph = big.graph; all.splice(0, all.length, ...big.list);
+    w.setSize(1440, 900); await wait(300);
+    await js(`if (!mapPrefs().lens) toggleLens(true)`); await wait(300);
+    await js(`S.note = null; S.pane = 'map'; S.graphStale = true; S.mapLit = []; S.mapOff = []; loadNotes && loadNotes(); go('notes'); paintTree(); paintPane()`); await wait(1500);
+    await check('lens on the flat map', `[document.querySelector('.map-lens-qa b').textContent, document.querySelector('.map-lens-qa p').textContent]`);
+    await wait(2500); await snap('9a-map-web-lens');
+    const formBtn = (label) => js(`[...document.querySelectorAll('.map-lens .segmented button')].find(b=>b.textContent==='${label}').click()`);
+    const folderRow = (name) => js(`document.querySelector('.map-lens-line [aria-label="Highlight ${name}"]').click()`);
+    await folderRow('Projects'); await wait(600); await snap('9a2-map-web-isolate');
+    for (const label of ['Wheel', 'Calendar', 'Clusters']) {
+      await formBtn(label); await wait(900);
+      await check(label + ' isolated lens', `[S.map.form(), document.querySelector('.map-lens-qa b').textContent, document.querySelector('.map-lens-qa p').textContent, S.mapLit]`);
+      if (label === 'Calendar') await snap('9a3-map-calendar-isolate');
+    }
+    await js(`[...document.querySelectorAll('.map-lens-head button')].find(b=>b.textContent==='Show all').click()`); await wait(300);
+    for (const label of ['Wheel', 'Calendar', 'Clusters']) {
+      await formBtn(label); await wait(900); await snap('9a4-map-' + label.toLowerCase());
+      await check(label + ' lens', `[document.querySelector('.map-lens-qa b').textContent, document.querySelector('.map-lens-qa p').textContent]`);
+      await check('no stray text in the map (' + label + ')', `[...document.getElementById('map-pane').childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent)`);
+    }
+    // click a calendar day: one note opens, several are listed
+    await formBtn('Calendar'); await wait(900);
+    await js(`(()=>{const c=document.querySelector('#map-pane canvas'), r=c.getBoundingClientRect(), seen={}; const ev=(t,x,y)=>c.dispatchEvent(new PointerEvent(t,{clientX:x,clientY:y,bubbles:true,button:0,pointerId:1})); for (let y=r.top+70;y<r.bottom-60;y+=5) for (let x=r.left+360;x<r.right-40;x+=5) { ev('pointermove',x,y); if (!c.classList.contains('pointing')) continue; ev('pointerdown',x,y); ev('pointerup',x,y); if (document.querySelector('.map-day')) { seen.list=document.querySelector('.map-day').textContent; window.__day=[x,y]; return; } if (S.note) return; } })()`); await wait(800);
+    await snap('9a5-map-calendar-day');
+    await check('calendar click', `[!!document.querySelector('.map-day'), !!S.note]`);
+    await js(`S.note=null; S.graphStale=true; document.documentElement.dataset.theme='light'; paintPane()`); await wait(900);
+    for (const label of ['Web', 'Wheel', 'Calendar', 'Clusters']) { await formBtn(label); await wait(label === 'Web' ? 3000 : 900); await snap('9a6-light-' + label.toLowerCase()); }
+    await js(`document.documentElement.dataset.theme='${THEME}'; S.graphStale=true; paintPane()`); await wait(900);
+    await formBtn('Web'); await wait(900);
+    for (const [form, label] of [['planet', 'Planet'], ['shells', 'Shells'], ['mind', 'Mind']]) {
+      await js(`[...document.querySelectorAll('.map-lens .segmented button')].find(b=>b.textContent==='${label}').click()`); await wait(form === 'planet' ? 1500 : 2200);
+      await snap('9b-map-' + form);
+      await check(form + ' lens', `[S.map.form(), document.querySelector('.map-lens-qa b').textContent, document.querySelector('.map-lens-qa p').textContent]`);
+    }
+    await check('folders in the lens', `[...document.querySelectorAll('.map-lens-row')].map(r=>r.textContent)`);
+    await js(`document.querySelector('.map-lens-line [aria-label="Highlight Projects"]').click()`); await wait(2000);
+    await snap('9c-map-isolate-projects');
+    await check('isolated: lens', `document.querySelector('.map-lens-qa').textContent`);
+    // the same count straight from the edges, by hand
+    await check('isolated: counted from the edges', `(()=>{const d=S.mapData, inP=(n)=>n.kind==='note'&&n.folder.startsWith('Projects/'); let a=0,b=0; for (const [x,y] of d.edges) { const X=d.nodes[x], Y=d.nodes[y]; if (X.kind!=='note'||Y.kind!=='note') continue; if (inP(X)&&inP(Y)) a++; else if (inP(X)||inP(Y)) b++; } return [d.nodes.filter(inP).length, a, b]; })()`);
+    await js(`document.querySelector('.map-lens-line [aria-label="Highlight Daily"]').click()`); await wait(1500);
+    await check('isolated with Shift: lens', `document.querySelector('.map-lens-qa b').textContent`);
+    await js(`[...document.querySelectorAll('.map-lens .segmented button')].find(b=>b.textContent==='Planet').click()`); await wait(1800);
+    await snap('9d-map-isolate-planet');
+    await check('isolation kept across forms', `S.mapLit`);
+    await js(`[...document.querySelectorAll('.map-lens-head button')].find(b=>b.textContent==='Show all').click()`); await wait(300);
+    await check('after Show all', `[S.mapLit.length, document.querySelector('.map-lens-qa b').textContent]`);
+    // take a folder off the map and bring it back; highlight projects from a reply; minimise and widen the panels
+    const lineBtn = (name) => js(`[...document.querySelectorAll('.map-lens-row')].find(r=>r.querySelector('span').textContent==='${name}').click()`);
+    await lineBtn('Daily'); await wait(800); await snap('9h-folder-removed');
+    await check('removed', `[S.mapOff, document.querySelectorAll('.map-lens-line.off').length]`);
+    await lineBtn('Daily'); await wait(300);
+    await check('brought back', `S.mapOff`);
+    await js(`document.querySelector('.map-lens-chev[aria-label="Folders inside Projects"]').click()`); await wait(300);
+    await js(`showHighlight(['Projects/Rook/', 'projects/groove'])`); await wait(1500); await snap('9i-highlight-projects');
+    await check('highlight from a reply', `[S.mapLit, document.querySelector('.map-lens-qa b').textContent, document.querySelector('.map-lens-qa p').textContent]`);
+    await js(`S.mapLit=[]; applyView(); paintLens(); document.querySelector('.map-lens [aria-label="Minimise the Lens"]').click()`); await wait(500);
+    await js(`document.getElementById('tree-hide').click()`); await wait(900); await snap('9j-panels-minimised');
+    await js(`document.getElementById('tree-show').click(); document.querySelector('.map-lens [aria-label="Open the Lens up"]').click()`); await wait(500);
+    await js(`for (const r of document.querySelectorAll('.resizer')) for (let i=0;i<5;i++) document.querySelector('[aria-label="'+r.getAttribute('aria-label')+'"]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))`); await wait(900);
+    await snap('9k-panels-wide');
+    notes.push('panels saved: ' + JSON.stringify(cfg.panels));
+    await js(`S.cfg.panels = {}; VA.setConfig(S.cfg); document.getElementById('view-notes').style.removeProperty('--tree-w'); paintLens()`); await wait(300);
+    // hover and select a note in 3D: it opens beside the map
+    await js(`S.map.setSpin(false)`);
+    await js(`(()=>{const c=document.querySelector('#map-pane canvas'), r=c.getBoundingClientRect(); for (let y=r.top+120;y<r.bottom-80;y+=4) for (let x=r.left+360;x<r.right-80;x+=4) { c.dispatchEvent(new PointerEvent('pointermove',{clientX:x,clientY:y,bubbles:true})); if (c.classList.contains('pointing')) { window.__hov=[x,y]; return; } } })()`); await wait(300);
+    await snap('9e-map-hover-3d');
+    await js(`(()=>{const c=document.querySelector('#map-pane canvas'), [x,y]=window.__hov||[0,0]; for (const t of ['pointerdown','pointerup']) c.dispatchEvent(new PointerEvent(t,{clientX:x,clientY:y,bubbles:true,button:0,pointerId:1})); })()`); await wait(800);
+    await check('3D click opens the note beside', `[document.getElementById('reader').classList.contains('side'), !!S.note, S.map.selected() === (S.note&&S.note.file)]`);
+    await snap('9f-map-3d-note');
+    await check('no stray text in the map (3D)', `[...document.getElementById('map-pane').childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent)`);
+    notes.push('map prefs saved: ' + JSON.stringify(cfg.map));
+    await js(`document.documentElement.dataset.theme='light'; S.note=null; S.graphStale=true; paintPane()`); await wait(1800); await snap('9g-map-planet-light');
+    await js(`document.documentElement.dataset.theme='${THEME}'; [...document.querySelectorAll('.map-lens .segmented button')].find(b=>b.textContent==='Web').click()`); await wait(300);
+    graph = small.graph; all.splice(0, all.length, ...small.all);
+    w.setSize(980, 760);
+    await js(`S.graphStale = true; S.mapLit = []; S.mapOff = []; loadNotes && loadNotes(); paintTree(); paintPane()`); await wait(600);
+  }
   // web clipping: a lone address offers to clip; Enter fetches the page and sends its text along
   await js(`newChat()`); await wait(200);
   await js(`{const a=document.getElementById('ask'); a.focus(); a.value='https://example.com/printing'; a.dispatchEvent(new Event('input'))}`); await wait(200); await snap('8a-clip-offer');

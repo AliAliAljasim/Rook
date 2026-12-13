@@ -27,8 +27,6 @@ contextBridge.exposeInMainWorld('api', {
            onProgress: (cb) => ipcRenderer.on('voice:progress', (_, st) => cb(st)), windows: () => ipcRenderer.send('voice:start') },
   attachDiscard: inv('attach:discard'), attachSent: (rels) => ipcRenderer.send('attach:sent', rels),
   runWeekly: inv('schedule:runWeekly'), runPrompt: inv('schedule:runPrompt'),
-  tasks: { list: inv('tasks:list'), set: inv('tasks:set') },
-  health: { get: inv('vault:health'), trash: inv('health:trash'), create: inv('health:create') },
   clip: inv('clip:fetch'),
   daily: inv('daily:info'), claudeMd: { get: inv('vault:claude'), create: inv('vault:claudeCreate') },
   onSummon: (cb) => ipcRenderer.on('app:summon', () => cb()),

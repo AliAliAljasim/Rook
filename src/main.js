@@ -46,7 +46,9 @@ const DEFAULTS = {
   dailyTemplate: '',   // the daily note template; blank: Templates/daily.md or similar, when there is one
   hidden: [],          // notes ('a/b.md') and folders ('a/') the user hid from the Notes page and the map
   seen: {},            // note -> when the user last opened it, which clears Rook's "changed" mark until the next change
-  mapShow: { hidden: false, files: false, missing: false, changes: true }, // what the map draws besides visible notes
+  mapShow: { hidden: false, files: false, missing: false, changes: true, tags: true, folders: true }, // what the map draws besides visible notes
+  panels: {},          // widths of the notes list and the Lens, and whether each is minimised
+  map: { form: 'web', spin: true, hubNames: false, links: true, lens: false }, // the map's form (web, wheel, calendar, clusters, planet, shells, mind) and its Lens switches
   model: '',           // '' lets the Claude CLI choose; otherwise one of MODELS
   effort: '',          // '' lets the CLI choose; otherwise one of EFFORTS
   projects: [],        // [{ name, path }] folders Rook should know by name (path as WSL sees it)
@@ -57,7 +59,7 @@ const MODELS = ['haiku', 'sonnet', 'opus', 'fable'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const SUMMON_DEFAULT = 'Ctrl+Alt+Space';
 const CAPTURE_DEFAULT = 'Ctrl+Alt+C';
-const KEY_ACTIONS = ['newChat', 'mini', 'settings', 'chat', 'notes', 'tasks', 'search', 'voice', 'summon', 'capture'];
+const KEY_ACTIONS = ['newChat', 'mini', 'settings', 'chat', 'notes', 'search', 'voice', 'summon', 'capture'];
 const oneOf = (v, list, fallback) => (list.includes(v) ? v : fallback);
 const cleanProjects = (list) => (Array.isArray(list) ? list : []).slice(0, 30)
   .map((p) => ({ name: String(p?.name || '').replace(/[\r\n"`]/g, ' ').trim().slice(0, 60), path: anyToWsl(String(p?.path || '').replace(/[\r\n"`]/g, '').trim()).slice(0, 300) }))
@@ -126,7 +128,7 @@ function walkVault(root) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) stack.push(r);
       else if (e.isFile() && e.name.toLowerCase().endsWith('.md')) {
-        try { files.push({ rel: r, mtimeMs: fs.statSync(path.join(root, r)).mtimeMs }); } catch { /* vanished */ }
+        try { const st = fs.statSync(path.join(root, r)); files.push({ rel: r, mtimeMs: st.mtimeMs, birthtimeMs: st.birthtimeMs, size: st.size }); } catch { /* vanished */ }
       }
     }
   }
@@ -143,13 +145,17 @@ const { noteIndex } = scan; // how a [[link]] finds its note
 let graphCache = { sig: '', data: null };
 function buildGraph(root) {
   const files = walkVault(root);
-  const sig = root + '|' + files.length + '|' + files.reduce((a, f) => a + f.mtimeMs, 0);
+  let dailyPattern = '';
+  try { dailyPattern = dailySpec(loadCfg()).pattern; } catch { /* no daily notes known: none are flagged */ }
+  const sig = root + '|' + dailyPattern + '|' + files.length + '|' + files.reduce((a, f) => a + f.mtimeMs, 0);
   if (graphCache.sig === sig) return graphCache.data;
+  // The walk already statted each file: its times and size go to the map (dates for the dated forms, size when too big to read).
   const notes = files.map((f) => {
-    try { const abs = path.join(root, f.rel); return { rel: f.rel, text: fs.statSync(abs).size > 1024 * 1024 ? null : fs.readFileSync(abs, 'utf8') }; }
-    catch { return { rel: f.rel, text: null }; }
+    const n = { rel: f.rel, mtimeMs: f.mtimeMs, birthtimeMs: f.birthtimeMs, size: f.size, text: null };
+    try { if (!(f.size > 1024 * 1024)) n.text = fs.readFileSync(path.join(root, f.rel), 'utf8'); } catch { /* vanished */ }
+    return n;
   });
-  const data = scan.graph(notes, otherFiles(root));
+  const data = scan.graph(notes, otherFiles(root), { dailyPattern });
   graphCache = { sig, data };
   return data;
 }
@@ -574,32 +580,8 @@ ipcMain.on('voice:start', () => {
 ipcMain.handle('schedule:runWeekly', () => scheduler && scheduler.runWeeklyNow());
 ipcMain.handle('schedule:runPrompt', (_, id) => (scheduler ? scheduler.runPromptNow(String(id)) : { ok: false, text: 'The scheduler is not running.' }));
 
-// ---- tasks: every "- [ ]" line in the vault, and ticking one off ------------------------
+// ---- reading notes and the vault's other files ----------------------------------------
 const readNoteText = (root, rel) => { try { const abs = path.join(root, rel); return fs.statSync(abs).size > 1024 * 1024 ? null : fs.readFileSync(abs, 'utf8'); } catch { return null; } };
-ipcMain.handle('tasks:list', () => {
-  const root = loadCfg().vaultWin, out = [];
-  let count = 0;
-  for (const f of walkVault(root)) {
-    if (scan.inTemplates(f.rel) || count >= 3000) continue; // a template's checkboxes are not things to do
-    const text = readNoteText(root, f.rel);
-    if (text == null || !text.includes('[ ]')) continue;
-    const tasks = scan.tasksIn(text).filter((t) => !t.done);
-    if (tasks.length) { out.push({ ...noteView(f), tasks }); count += tasks.length; }
-  }
-  return out;
-});
-ipcMain.handle('tasks:set', (_, t) => {
-  const cfg = loadCfg();
-  if (!/\.md$/i.test(String(t?.file)) || !Number.isInteger(t?.line) || typeof t?.text !== 'string') return { ok: false };
-  const abs = resolveInside(cfg.vaultWin, String(t.file)); // guard: refuses anything outside the vault
-  const next = scan.setTask(fs.readFileSync(abs, 'utf8'), { line: t.line, text: t.text, done: !!t.done });
-  if (!next) return { ok: false }; // the note changed and that task is no longer there
-  fs.writeFileSync(abs, next.content);
-  walkCache.at = 0;
-  return { ok: true, line: next.line };
-});
-
-// ---- health check: broken links, empty notes, notes nothing links to, repeated names ----
 function otherFiles(root) {
   const out = [], stack = [''];
   while (stack.length && out.length < 50000) {
@@ -615,34 +597,6 @@ function otherFiles(root) {
   }
   return out;
 }
-ipcMain.handle('vault:health', () => {
-  const root = loadCfg().vaultWin;
-  walkCache.at = 0;
-  const notes = walkVault(root).map((f) => ({ rel: f.rel, text: readNoteText(root, f.rel) })).filter((n) => n.text != null);
-  return scan.health(notes, otherFiles(root));
-});
-// An empty note goes to the Recycle Bin. It is read again first: a note that has gained text since the check stays.
-ipcMain.handle('health:trash', async (_, rel) => {
-  if (!/\.md$/i.test(String(rel))) return false;
-  const abs = resolveInside(loadCfg().vaultWin, String(rel));
-  if (!scan.isEmptyNote(String(rel).replace(/\\/g, '/'), fs.readFileSync(abs, 'utf8'))) return false;
-  await shell.trashItem(abs);
-  walkCache.at = 0;
-  return true;
-});
-// Creates the note a broken link points to. Undo goes through note:undoCreate.
-ipcMain.handle('health:create', (_, { from, target }) => {
-  const cfg = loadCfg();
-  const rel = scan.linkNotePath(String(from || ''), String(target || ''));
-  if (!rel) throw new Error('That link cannot be a file name.');
-  const abs = resolveInside(cfg.vaultWin, rel); // guard: refuses anything outside the vault
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, `# ${path.basename(rel, '.md')}\n\n`, { flag: 'wx' });
-  createdByApp.add(rel);
-  walkCache.at = 0;
-  return rel;
-});
-
 // ---- web clipping: Rook fetches the page; the agent only ever sees its text ------------
 ipcMain.handle('clip:fetch', (_, url) => clip.fetchPage(url, (u, o) => net.fetch(u, o)));
 

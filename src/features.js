@@ -68,7 +68,7 @@ function openPalette() {
     try { notes = await VA.searchNotes(q); } catch { /* vault unavailable */ }
     if (seq !== paletteSeq) return;
     items = [...notes.map(noteItem), ...chats.map(chatItem),
-      { group: 'Ask', icon: 'chat', title: `Ask Rook about “${q.length > 48 ? q.slice(0, 47) + '…' : q}”`, sub: 'Starts a new conversation', run: () => { S.cur = null; send(q); } }];
+      { group: 'Ask', icon: 'chat', title: `Ask Rook about “${q.length > 48 ? q.slice(0, 47) + '…' : q}”`, sub: 'Starts a new conversation', run: () => askNew(q) }];
     sel = 0; draw();
   };
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 140); });
@@ -155,7 +155,6 @@ async function openChanges(c) {
 // ---------- the popup above the ask box: slash commands and /agent ----------
 const EFFORT_LABEL = { '': 'Auto', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-const agentLabel = () => [S.cfg.model ? cap(S.cfg.model) : '', S.cfg.effort ? `${EFFORT_LABEL[S.cfg.effort].toLowerCase()} effort` : ''].filter(Boolean).join(', ');
 const SLASH = [
   { cmd: '/agent', desc: 'Choose the model and how hard it thinks', run: () => openAgentPop() },
   { cmd: '/clip', desc: 'Save a web page to the vault: /clip https://…', arg: true, run: (arg) => runClip(arg) }

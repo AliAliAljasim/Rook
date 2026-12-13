@@ -81,6 +81,11 @@ ${hints.webSearch ? `- Web: you can search the web with the WebSearch tool, but 
 - First option
 - Second option
 </choices>
+- The map: when the user asks to highlight, light up or show some notes, projects or folders on the map, end the reply (before any choices block) with a highlight block, one vault-relative path per line, folders ending in /. Find the real paths first. Rook lights them up and offers a button to see it.
+<highlight>
+- Projects/Rook/
+- Projects/Groove.md
+</highlight>
 - Attached files: a message may start with a bracketed line listing files the user attached; they are already saved in the vault at the paths given. Look at them with the Read tool (it opens images and PDFs). Embed one in a note with ![[file name]].
 - Mention notes you wrote or changed as [[links]]; Rook turns them into buttons that open the note.
 

@@ -1,13 +1,8 @@
-// Scans over the text of the vault's notes: the tasks list and the health check.
+// Scans over the text of the vault's notes: links, tags, dates, the map's graph and workflows.
 // Everything here works on strings, so it is tested without a vault (test/vaultscan.test.js).
 
-const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+)\[([ xX])\]\s+(.*)$/;
 const FENCE = /^\s*(```|~~~)/;
-const DATED = /^\d{4}-\d{2}-\d{2}$/;
 const baseKey = (rel) => rel.slice(rel.lastIndexOf('/') + 1).replace(/\.md$/i, '').toLowerCase();
-const inTemplates = (rel) => /^templates\//i.test(rel);
-const UNTITLED = /^untitled( \d+)?$/;
-const AGENT_FILE = /^(claude|agents)$/; // CLAUDE.md and AGENTS.md are instructions for the agent, not notes that should be linked
 
 // Calls fn(line, index) for every line that is not inside a fenced code block.
 function eachLine(text, fn) {
@@ -18,38 +13,6 @@ function eachLine(text, fn) {
     if (f) { fence = fence ? (line.trim().startsWith(fence) ? null : fence) : f[1]; return; }
     if (!fence) fn(line, i);
   });
-}
-
-// ---- tasks: "- [ ] text" lines -------------------------------------------------------
-function tasksIn(text) {
-  const out = [];
-  eachLine(text, (line, i) => {
-    const m = TASK.exec(line);
-    if (m && m[3].trim()) out.push({ line: i, done: m[2] !== ' ', text: m[3].trim() });
-  });
-  return out;
-}
-
-// Ticks or unticks one task. `want` is { line, text, done } with done the state to end up in.
-// The note may have changed since it was listed, so the line is found again by its text, nearest first.
-// Returns { content, line }, or null when that task is no longer there.
-function setTask(content, want) {
-  const lines = String(content).split('\n');
-  const fits = (i) => {
-    const m = TASK.exec((lines[i] || '').replace(/\r$/, ''));
-    return !!m && m[3].trim() === want.text && (m[2] !== ' ') !== want.done;
-  };
-  let at = -1;
-  if (fits(want.line)) at = want.line;
-  else {
-    for (let d = 1; d < lines.length && at < 0; d++) {
-      if (fits(want.line - d)) at = want.line - d;
-      else if (fits(want.line + d)) at = want.line + d;
-    }
-  }
-  if (at < 0) return null;
-  lines[at] = lines[at].replace(/\[[ xX]\]/, want.done ? '[x]' : '[ ]');
-  return { content: lines.join('\n'), line: at };
 }
 
 // ---- links ---------------------------------------------------------------------------
@@ -83,61 +46,64 @@ function linksIn(text) {
   return out;
 }
 
-// A note with nothing in it: no text besides frontmatter, comments and a heading that repeats its name.
-function isEmptyNote(rel, text) {
-  const title = baseKey(rel);
-  const body = String(text).replace(/^﻿?---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').replace(/%%[\s\S]*?%%/g, '').replace(/<!--[\s\S]*?-->/g, '');
-  return !body.split('\n').some((l) => {
-    const t = l.trim();
-    return t && t.replace(/^#{1,6}\s+/, '').trim().toLowerCase() !== title;
-  });
-}
-
-// The health check. notes: [{ rel, text }]; otherFiles: lower-cased paths of everything in the vault that is not a note.
-function health(notes, otherFiles = []) {
-  const resolve = noteIndex(notes);
-  const others = new Set();
-  for (const f of otherFiles) { const p = String(f).toLowerCase(); others.add(p); others.add(p.slice(p.lastIndexOf('/') + 1)); }
-  const isFile = (target) => { const t = target.replace(/\\/g, '/').toLowerCase(); return others.has(t) || others.has(t.slice(t.lastIndexOf('/') + 1)); };
-  const linked = new Set(); // notes with at least one link in or out
-  const broken = [], empty = [];
-  for (const n of notes) {
-    if (inTemplates(n.rel)) continue;
-    const seen = new Set();
-    for (const l of linksIn(n.text)) {
-      const to = resolve(l.target);
-      if (to) { if (to !== n.rel) { linked.add(n.rel); linked.add(to); } continue; }
-      if (isFile(l.target)) continue;
-      const key = l.target.toLowerCase();
-      if (!seen.has(key)) { seen.add(key); broken.push({ file: n.rel, target: l.target, line: l.line }); }
-    }
-    const untitled = UNTITLED.test(baseKey(n.rel)), blank = isEmptyNote(n.rel, n.text);
-    if (untitled || blank) empty.push({ file: n.rel, empty: blank, untitled });
+// ---- tags: #inline ones and those in frontmatter ("tags: [a, b]", "tags: a, b" or a "- a" list) -------
+// Lower-cased and without the #. Code, headings and #123-style numbers are not tags.
+function tagsIn(text) {
+  const out = new Set(), src = String(text || '');
+  const add = (t) => { t = String(t).trim().replace(/^#/, '').replace(/^["']|["']$/g, '').toLowerCase(); if (t && !/^\d+$/.test(t) && !/\s/.test(t)) out.add(t); };
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(src);
+  if (fm) {
+    const lines = fm[1].split(/\r?\n/);
+    lines.forEach((l, i) => {
+      const m = /^(tags?|aliases)?\s*:\s*(.*)$/i.exec(l);
+      if (!m || !/^tags?$/i.test(m[1] || '')) return;
+      if (m[2].trim()) m[2].replace(/^\[|\]$/g, '').split(',').forEach(add);
+      else for (let k = i + 1; k < lines.length && /^\s*-\s+/.test(lines[k]); k++) add(lines[k].replace(/^\s*-\s+/, ''));
+    });
   }
-  // Daily notes stand on their own by design, so a date for a name is not reported as unlinked.
-  const listed = new Set(empty.map((e) => e.file));
-  const orphans = notes.filter((n) => !inTemplates(n.rel) && !linked.has(n.rel) && !listed.has(n.rel) && !DATED.test(baseKey(n.rel)) && !AGENT_FILE.test(baseKey(n.rel))).map((n) => n.rel);
-  const groups = new Map();
-  for (const n of notes) { const k = baseKey(n.rel); if (!UNTITLED.test(k)) groups.set(k, [...(groups.get(k) || []), n.rel]); } // untitled notes are already listed above
-  const duplicates = [...groups.values()].filter((g) => g.length > 1).map((files) => ({ name: files[0].slice(files[0].lastIndexOf('/') + 1).replace(/\.md$/i, ''), files: files.sort() }));
-  return { notes: notes.length, broken, empty, orphans, duplicates };
+  eachLine(fm ? src.slice(fm[0].length) : src, (line) => {
+    const plain = line.replace(/`[^`]*`/g, ' ').replace(/\[\[[^\]]*\]\]/g, ' ').replace(/\]\([^)]*\)/g, ' ');
+    for (const m of plain.matchAll(/(?:^|[\s(,])#([\p{L}\p{N}_\/-]+)/gu)) add(m[1]);
+  });
+  return [...out];
 }
 
-// Where the note for a broken link goes: the path the link gives, or next to the note that links to it.
-// Returns a vault-relative .md path, or null when the link cannot be a file name.
-function linkNotePath(from, target) {
-  const clean = (s) => s.replace(/[<>:"|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
-  const parts = String(target).replace(/\\/g, '/').replace(/\.md$/i, '').split('/').map(clean);
-  if (!parts.length || parts.some((p) => !p || p === '.' || p === '..')) return null;
-  const dir = parts.length > 1 ? '' : String(from).slice(0, String(from).lastIndexOf('/') + 1);
-  return `${dir}${parts.join('/')}.md`.slice(0, 240);
+// ---- when a note is from, for the map's dated forms -----------------------------------
+// In order: a YYYY-MM-DD in the file name (daily notes), a created:/date: field in the frontmatter, then the file's
+// own times (birth, else last change). Dates without a time are local midnight. Returns ms, or null.
+function noteDate(rel, text, birthtimeMs, mtimeMs) {
+  const day = (y, m, d) => { const t = new Date(+y, +m - 1, +d); return t.getMonth() === +m - 1 ? t.getTime() : null; };
+  const name = /(\d{4})-(\d{2})-(\d{2})[^/]*$/.exec(String(rel).replace(/\.md$/i, ''));
+  const fromName = name && day(name[1], name[2], name[3]);
+  if (fromName != null) return fromName;
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ''));
+  if (fm) {
+    for (const key of ['created', 'date']) {
+      const m = new RegExp('^' + key + '\\s*:\\s*["\']?(\\d{4})-(\\d{2})-(\\d{2})(?:[T ](\\d{2}):(\\d{2}))?', 'im').exec(fm[1]);
+      const t = m && day(m[1], m[2], m[3]);
+      if (t != null) return t + (m[4] ? (+m[4] * 60 + +m[5]) * 60000 : 0);
+    }
+  }
+  return birthtimeMs > 0 ? birthtimeMs : mtimeMs > 0 ? mtimeMs : null;
+}
+// A daily-note pattern ("Daily/{YYYY}/{YYYY}-{MM}-{DD}.md", see schedule.dailyRel) as a test for a note's path.
+function dailyTest(pattern) {
+  if (!pattern) return () => false;
+  const tok = { '{YYYY}': '\\d{4}', '{MM}': '\\d{2}', '{DD}': '\\d{2}' };
+  const src = String(pattern).split(/(\{YYYY\}|\{MM\}|\{DD\})/).map((p) => tok[p] || p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('');
+  const re = new RegExp('^' + src + '$', 'i');
+  return (rel) => re.test(rel);
 }
 
 // ---- the map: notes, plus what Obsidian also links to but is not a note -----------------
 // notes: [{ rel, text }], others: non-note files (rel paths). Every note is a node (kind 'note'). A link to an
 // attachment (![[cover.png]], [[plan.pdf]]) adds that file as kind 'file'; a link nothing answers adds kind 'missing'.
-// The page decides which kinds to show; edges are [i, j] index pairs, each pair once.
-function graph(notes, others = []) {
+// Each #tag becomes kind 'tag', joined to the notes that use it; each folder becomes kind 'folder', joined to the
+// notes directly in it and to its parent folder. The page decides which kinds to show; edges are [i, j] index pairs, each pair once.
+// Notes may carry { birthtimeMs, mtimeMs, size }; note nodes then also get t (see noteDate), len (characters, or the
+// file size when the text was too big to read) and daily (true when the path fits opts.dailyPattern).
+function graph(notes, others = [], opts = {}) {
+  const isDaily = dailyTest(opts.dailyPattern);
   const resolve = noteIndex(notes);
   const fileBy = new Map();
   for (const rel of others) {
@@ -148,11 +114,17 @@ function graph(notes, others = []) {
   }
   const nodes = notes.map((n) => {
     const i = n.rel.lastIndexOf('/');
-    return { id: n.rel, title: n.rel.slice(i + 1).replace(/\.md$/i, ''), folder: i < 0 ? '' : n.rel.slice(0, i + 1), kind: 'note' };
+    return { id: n.rel, title: n.rel.slice(i + 1).replace(/\.md$/i, ''), folder: i < 0 ? '' : n.rel.slice(0, i + 1), kind: 'note',
+      t: noteDate(n.rel, n.text, n.birthtimeMs, n.mtimeMs), len: n.text != null ? n.text.length : n.size || 0, daily: isDaily(n.rel) };
   });
   const idx = new Map(nodes.map((d, i) => [d.id, i]));
   const extra = (id, title, folder, kind) => { if (!idx.has(id)) { idx.set(id, nodes.length); nodes.push({ id, title, folder, kind }); } return idx.get(id); };
   const seen = new Set(), edges = [];
+  const join = (i, j) => {
+    if (j === i || j == null) return;
+    const key = i < j ? i + ':' + j : j + ':' + i;
+    if (!seen.has(key)) { seen.add(key); edges.push([i, j]); }
+  };
   notes.forEach((n, i) => {
     if (n.text == null) return;
     for (const { target } of linksIn(n.text)) {
@@ -163,14 +135,20 @@ function graph(notes, others = []) {
       else {
         const k = t.toLowerCase(), file = fileBy.get(k) || fileBy.get(k.slice(k.lastIndexOf('/') + 1));
         if (file) { const s = file.lastIndexOf('/'); j = extra(file, file.slice(s + 1), s < 0 ? '' : file.slice(0, s + 1), 'file'); }
-        else if (/\.[a-z0-9]{2,5}$/i.test(t) && !/\.md$/i.test(t)) continue; // a missing attachment is the health check's business, not a ghost note
+        else if (/\.[a-z0-9]{2,5}$/i.test(t) && !/\.md$/i.test(t)) continue; // a missing attachment is not a ghost note
         else { const name = t.slice(t.lastIndexOf('/') + 1).replace(/\.md$/i, ''); j = extra('missing:' + name.toLowerCase(), name, '', 'missing'); }
       }
-      if (j === i || j == null) continue;
-      const key = i < j ? i + ':' + j : j + ':' + i;
-      if (!seen.has(key)) { seen.add(key); edges.push([i, j]); }
+      join(i, j);
     }
   });
+  notes.forEach((n, i) => { if (n.text != null) for (const t of tagsIn(n.text)) join(i, extra('tag:' + t, '#' + t, '', 'tag')); });
+  const folderNode = (dir) => { // dir ends with '/'
+    const name = dir.slice(0, -1), s = name.lastIndexOf('/');
+    const known = idx.has('folder:' + dir), j = extra('folder:' + dir, name.slice(s + 1), name.slice(0, s + 1), 'folder');
+    if (!known && s >= 0) join(j, folderNode(name.slice(0, s + 1)));
+    return j;
+  };
+  notes.forEach((n, i) => { if (nodes[i].folder) join(i, folderNode(nodes[i].folder)); });
   return { nodes, edges };
 }
 
@@ -201,4 +179,4 @@ function workflowsIn(md) {
   return out.slice(0, 12);
 }
 
-module.exports = { tasksIn, setTask, noteIndex, linksIn, isEmptyNote, health, linkNotePath, baseKey, inTemplates, graph, workflowsIn };
+module.exports = { noteDate, dailyTest, tagsIn, noteIndex, linksIn, baseKey, graph, workflowsIn };

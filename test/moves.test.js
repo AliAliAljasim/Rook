@@ -33,3 +33,11 @@ test('a <files> block takes moves, renames and deletes, in order', () => {
     { op: 'move', from: 'delete me.md', to: 'Kept/delete me.md' }]);
   assert.equal(splitMoves('Working.\n<fil').text, 'Working.\n');
 });
+
+test('a highlight block is taken out of the reply and listed', () => {
+  const { splitMoves } = require('../src/moves');
+  const r = splitMoves('Here they are.\n<highlight>\n- Projects/Rook/\n- [[Groove]]\n</highlight>\n<choices>\n- a\n</choices>');
+  assert.deepEqual(r.highlight, ['Projects/Rook/', 'Groove']);
+  assert.equal(r.text, 'Here they are.\n\n<choices>\n- a\n</choices>');
+  assert.equal(splitMoves('Still typing <highl').text, 'Still typing ');
+});
