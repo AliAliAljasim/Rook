@@ -73,6 +73,9 @@ test('highlight and removal: targets pick folders, subfolders and notes, however
   assert.deepEqual(got(['areas/d', 'Home']), ['Areas/d.md', 'Home.md']);
   assert.deepEqual(got(['']), ['Home.md'], 'the root');
   assert.deepEqual(got([]), []);
+  const twin = [...nodes, { id: 'Areas/Projects.md', title: 'Projects', folder: 'Areas/', kind: 'note' }];
+  assert.ok(!L.pick(twin, L.groups(twin), ['Projects']).has('Areas/Projects.md'), 'a folder does not take a note that shares its name');
+  assert.equal(L.base({ nodes, edges }).links[0], 4, 'tags and folders are not links');
 });
 
 test('highlighted notes: links counted between notes only, matching a hand count', () => {

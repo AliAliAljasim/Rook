@@ -221,7 +221,7 @@ function onEvent(ev) {
     if (lit) toast('Rook picked notes to highlight.', { action: 'Show on map', onAction: () => showHighlight(lit) });
     installWhenIdle(); // an update that finished downloading mid-reply waited for this
   }
-  scheduleChat();
+  scheduleChat(chat); // another chat on screen is left alone, so a selection there survives the reply
 }
 VA.onEvent(onEvent);
 
@@ -260,7 +260,8 @@ function stop() {
 }
 function retry() {
   const msgs = S.cur?.msgs;
-  if (!msgs || S.streaming || msgs.length < 2) return;
+  if (!msgs || msgs.length < 2) return;
+  if (S.streaming) return toast(`Rook is still replying in “${S.live?.title || 'another chat'}”. Wait for it to finish, or open that chat to stop it.`);
   msgs.pop(); const user = msgs.pop();
   if (user.clipUrl) return runClip(user.clipUrl); // the page text is not kept with the chat: fetch it again
   send(user.text);
@@ -312,7 +313,7 @@ function paintHome() {
 
 // ---------- CHAT ----------
 let chatQueued = false;
-function scheduleChat() { if (chatQueued) return; chatQueued = true; requestAnimationFrame(() => { chatQueued = false; if (S.view === 'home' && S.cur && S.cur.msgs.length) paintChat(); paintAsk(); }); } // no chat open: the reply goes on unseen
+function scheduleChat(of) { if (chatQueued) return; chatQueued = true; requestAnimationFrame(() => { chatQueued = false; if (S.view === 'home' && S.cur && S.cur.msgs.length && (!of || S.cur === of)) paintChat(); paintAsk(); }); } // no chat open: the reply goes on unseen
 function toolEl(b) {
   const run = b.status === 'running';
   const d = h('details', { cls: 'tool' + (run ? ' running' : '') + (b.status === 'failed' ? ' failed' : '') });
@@ -508,7 +509,7 @@ function setHidden(path, on, quiet) {
   VA.setConfig(S.cfg);
   S.graphStale = true;
   if (S.view === 'notes') { paintTree(); paintPane(); }
-  if (!quiet) toast(on ? `${path.endsWith('/') ? 'Folder' : 'Note'} hidden.${mapShow().hidden ? '' : ' Turn on Hidden notes in the map’s Show menu to see it.'}` : 'Shown again.',
+  if (!quiet) toast(on ? `${path.endsWith('/') ? 'Folder' : 'Note'} hidden.${mapShow().hidden ? '' : ' Turn on Hidden notes in the map’s options (the eye) to see it.'}` : 'Shown again.',
     { action: 'Undo', onAction: () => setHidden(path, !on, true) });
 }
 // The list of files the starting layout would add, grouped by folder, with one button to add them all.
@@ -550,7 +551,7 @@ function confirmHide(path, name) {
   const folder = path.endsWith('/');
   openModal(h('div', { cls: 'hide-body' },
     h('h2', { text: folder ? `Hide the “${name}” folder?` : `Hide “${name}”?` }),
-    h('p', { cls: 'pop-text', text: (folder ? 'Its notes leave' : 'It leaves') + ' your notes list and the map. Nothing is deleted, and Rook can still read ' + (folder ? 'them' : 'it') + '. Bring it back from the map’s Show menu.' }),
+    h('p', { cls: 'pop-text', text: (folder ? 'Its notes leave' : 'It leaves') + ' your notes list and the map. Nothing is deleted, and Rook can still read ' + (folder ? 'them' : 'it') + '. Bring it back from the map’s options, behind the eye.' }),
     h('div', { cls: 'pop-acts' }, pill('pill-ghost', 'Cancel', closeModal), pill('pill pill-accent', 'Hide', () => { closeModal(); setHidden(path, true); }))),
   { cls: 'hide-modal', label: 'Hide' });
   setTimeout(() => { const b = document.querySelector('.hide-modal .pill-accent'); if (b) b.focus(); }, 0);
@@ -631,6 +632,11 @@ function mapData() {
     if (kind === 'folder') return show.folders && (show.hidden || !isHidden(n.id.slice(7))); // id is "folder:<path>/"
     return show.hidden || !isHidden(n.id);
   });
+  // a tag or folder with no shown note left would stand alone, and name what was hidden
+  const used = new Set();
+  const isHub = (i) => g.nodes[i].kind === 'tag' || g.nodes[i].kind === 'folder';
+  for (let pass = 0; pass < 8; pass++) for (const [a, b] of g.edges) for (const [x, y] of [[a, b], [b, a]]) if (isHub(x) && keep[y] && (!isHub(y) || used.has(y)) && (g.nodes[y].kind !== 'folder' || g.nodes[x].id.length < g.nodes[y].id.length)) used.add(x);
+  g.nodes.forEach((n, i) => { if (isHub(i) && !used.has(i)) keep[i] = false; });
   const at = new Map(); const nodes = [];
   g.nodes.forEach((n, i) => { if (keep[i]) { at.set(i, nodes.length); nodes.push({ ...n, hidden: (n.kind || 'note') === 'note' && isHidden(n.id) }); } });
   const edges = g.edges.filter(([a, b]) => at.has(a) && at.has(b)).map(([a, b]) => [at.get(a), at.get(b)]);
@@ -664,8 +670,8 @@ const is3D = (f) => f === 'planet' || f === 'shells' || f === 'mind';
 const mapPrefs = () => ({ form: 'web', spin: true, hubNames: false, links: true, lens: false, ...((S.cfg && S.cfg.map) || {}) });
 function setMapPrefs(patch) { S.cfg = { ...S.cfg, map: { ...mapPrefs(), ...patch } }; VA.setConfig(S.cfg); }
 // The Lens covers the map's left side; a 3D form centres itself in what is left when there is room.
-// With a note open beside the map the pane is narrow and the Lens is put away (style.css), so nothing is covered.
-const lensInset = () => (mapPrefs().lens && !panels().lensMin && !$('view-notes').classList.contains('with-side') && $('map-pane').clientWidth > 620 ? (panels().lensW || 300) + 24 : 0);
+// In a narrow pane the map stays centred, because there is no room left beside the Lens.
+const lensInset = () => (mapPrefs().lens && !panels().lensMin && $('map-pane').clientWidth > 620 ? (panels().lensW || 300) + 24 : 0);
 
 async function paintMap(rebuild) {
   const host = $('map-pane');
@@ -743,6 +749,7 @@ function applyView() {
 // A highlight Rook asked for (its <highlight> block): everything comes back on, those notes light up.
 async function showHighlight(targets) {
   S.mapLit = targets.slice(); S.mapOff = [];
+  if (!mapPrefs().lens) setMapPrefs({ lens: true }); // "Show all" there is how the highlight is cleared
   S.pane = 'map'; go('notes'); paintTree(); paintPane(); await paintMap();
   if (S.map && !applyView()?.size) toast('Rook could not find those notes on the map.', { error: true });
   paintLens();
@@ -767,7 +774,7 @@ function paintLens() {
   if (!slot) return;
   if (!prefs.lens || !S.map) return slot.replaceChildren();
   const list = S.map.groups(), view = panels();
-  const L = window.RookLayout, nodes = S.mapData.nodes, lit = S.mapLit.length ? L.pick(nodes, L.groups(nodes), S.mapLit) : null;
+  const L = window.RookLayout, nodes = S.mapData.nodes, lit = applyView() || null;
   // a target may be spelled loosely, so the name shown is the one the vault uses
   const named = (t) => {
     const g = list.find((x) => x.key === t); if (g) return g.label;
@@ -796,7 +803,7 @@ function paintLens() {
         onClick: () => { open ? S.lensOpen.delete(key) : S.lensOpen.add(key); paintLens(); } }, icon('chevron', 'sm')) : h('span', { cls: 'map-lens-chev' }),
       h('button', { type: 'button', cls: 'map-lens-row', 'aria-pressed': String(!off), title: (tip ? tip + '. ' : '') + (off ? 'Put back on the map' : 'Take off the map'),
         onClick: () => { S.mapOff = flip(S.mapOff, key); redo(); } }, col ? dot : null, h('span', { text }), count == null ? null : h('small', { cls: 'mono', text: num(count) })),
-      tool('eye', `${on ? 'Stop highlighting' : 'Highlight'} ${text}`, () => { S.mapLit = flip(S.mapLit, key); S.mapOff = S.mapOff.filter((k) => k !== key); redo(); }, { on }));
+      tool('eye', `${on ? 'Stop highlighting' : 'Highlight'} ${text}`, () => { S.mapLit = flip(S.mapLit, key); S.mapOff = S.mapOff.filter((k) => k !== key && !(key.endsWith('/') && (key.startsWith(k + '/') || (k.endsWith('/') && key.startsWith(k)) || k === '~other'))); redo(); }, { on }));
     if (depth) el.style.paddingLeft = '18px';
     return el;
   };

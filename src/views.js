@@ -8,16 +8,6 @@ function askNew(text) {
   S.cur = null;
   send(text);
 }
-const noteTitle = (file) => file.slice(file.lastIndexOf('/') + 1).replace(/\.md$/i, '');
-const noteFolder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
-// One line of note text with its links, bold and code shown as they are in the viewer.
-function inlineMd(text) {
-  const out = h('span'), md = MD.render(text, mdCtx);
-  if (md.children.length === 1 && md.firstElementChild.tagName === 'P') out.append(...md.firstElementChild.childNodes);
-  else out.textContent = text;
-  return out;
-}
-
 // ---------- WEB CLIPPING: /clip <address>, or a message that is only an address ----------
 // Rook fetches the page itself and gives the agent its text; the agent cannot open pages (WebFetch is denied).
 const URL_ONLY = /^https?:\/\/\S+$/i;

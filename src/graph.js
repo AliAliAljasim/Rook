@@ -228,13 +228,13 @@
       const placed = [];
       const put = (d, o) => D.label(ctx, M, d.title, d.x * scale + tx, d.y * scale + ty + d.r * size * scale + 11, { placed, ...o });
       if (hover) {
-        put(hover, { force: true, size: 13, color: ACCENT, count: hover.hub ? hover.links : null });
+        put(hover, { force: true, size: 13, color: ACCENT, count: hover.hub ? base.links[hover.i] : null });
         let k = 0; for (const i of hover.nb) if (inIso(nodes[i]) && k++ < 24) put(nodes[i], { alpha: 0.72 });
       } else if (filter) {
         let k = 0; for (const d of nodes) if (inIso(d) && match(d) && k < 40) { put(d, {}); k++; }
       } else {
         if (selected) put(selected, { force: true, size: 13, color: ACCENT });
-        if (names) for (const d of nodes.filter((x) => x.hub && inIso(x) && x !== selected).sort((a, b) => b.links - a.links)) put(d, { count: d.links, nudge: true });
+        if (names) for (const d of nodes.filter((x) => x.hub && inIso(x) && x !== selected).sort((a, b) => b.links - a.links)) put(d, { count: base.links[d.i], nudge: true });
       }
     }
 

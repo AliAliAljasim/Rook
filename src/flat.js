@@ -172,7 +172,7 @@
       }
       // names of hubs on the wheel and clusters; the calendar is read by its cells
       if (names && form !== 'calendar' && !filter) for (const d of nodes.filter((x) => x.on && x.hub && inIso(x.i)).sort((a, b) => b.deg - a.deg).slice(0, form === 'wheel' ? 10 : 6))
-        put(d.title, sx(P[d.i * 2]), sy(P[d.i * 2 + 1]) - 14, { count: d.deg });
+        put(d.title, sx(P[d.i * 2]), sy(P[d.i * 2 + 1]) - 14, { count: base.links[d.i] });
       if (filter && form !== 'calendar') { let k = 0; for (const d of nodes) if (d.on && inIso(d.i) && match(d) && k < 40) { put(d.title, sx(P[d.i * 2]), sy(P[d.i * 2 + 1]) + 14, {}); k++; } }
     }
 

@@ -207,10 +207,11 @@
   function pick(nodes, G, targets) {
     const out = new Set(), want = (targets || []).map((t) => String(t).toLowerCase());
     if (!want.length) return out;
+    const keys = new Set(G.list.map((g) => g.key.toLowerCase()));
     nodes.forEach((d, i) => {
       const key = G.list[G.of[i]].key.toLowerCase(), id = String(d.id).toLowerCase(), title = String(d.title || '').toLowerCase();
       const dir = (kindOf(d) === 'folder' ? id.replace(/^folder:/, '') : String(d.folder || '')).toLowerCase();
-      const hit = want.some((t) => t === key || (t && (dir.startsWith(t.endsWith('/') ? t : t + '/') || (isNote(d) && (id === t || id === t + '.md' || title === t)))));
+      const hit = want.some((t) => t === key || (t && (dir.startsWith(t.endsWith('/') ? t : t + '/') || (!keys.has(t) && isNote(d) && (id === t || id === t + '.md' || title === t)))));
       if (hit) out.add(d.id);
     });
     return out;
@@ -433,7 +434,9 @@
   function base(data) {
     const nodes = data.nodes, edges = data.edges, G = groups(nodes), deg = degrees(nodes.length, edges), hub = hubs(nodes, edges), role = roles(nodes, G);
     const years = [...new Set(nodes.filter((d, i) => role[i] === 'daily').map((d) => new Date(d.t).getFullYear()))].sort((a, b) => a - b);
-    return { nodes, edges, G, deg, hub, role, years };
+    const links = new Int32Array(nodes.length); // between notes only: what names and the Lens count
+    for (const [a, b] of edges) if (isNote(nodes[a]) && isNote(nodes[b])) { links[a]++; links[b]++; }
+    return { nodes, edges, G, deg, links, hub, role, years };
   }
   // Everything the 3D renderer needs, from the map's nodes ({ id, title, folder, kind, t, len, daily }) and edges.
   function layout(data) {
