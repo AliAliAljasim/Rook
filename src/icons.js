@@ -47,7 +47,7 @@
     return s;
   }
   // The Rook mark: the book with its amber ribbon.
-  const BOOK = '<rect x="4.5" y="3" width="23" height="26" rx="2.5" fill="#1f1e1d" stroke="#e0a458" stroke-width="1.8"/><path d="M19.24 2.1h5.06v12.61l-2.53-2.3-2.53 2.3z" fill="#e0a458"/><path d="M9 20.6h8.97M9 24.4h5.52" stroke="#f8f7f5" stroke-width="1.9" stroke-linecap="round"/>';
+  const BOOK = '<rect x="2" y="2" width="28" height="28" rx="6" fill="#1f1e1d" stroke="#e0a458" stroke-width="2"/><path d="M18 2h7v13.5l-3.5-3-3.5 3z" fill="#e0a458"/><path d="M8 20.5h10M8 25h6.5" fill="none" stroke="#f8f7f5" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>';
   function mark(cls) {
     const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     s.setAttribute('viewBox', '0 0 32 32');
